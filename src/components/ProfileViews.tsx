@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -15,6 +15,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
   fetchUserPosts,
+  fetchUsersByIds,
   getFollowerIds,
   getFollowingIds,
   getUserPublic,
@@ -22,7 +23,7 @@ import {
 } from '../services/vybeData';
 import type { Post, UserPublic } from '../types/vybe';
 import { compressImageFile } from '../utils/imageCompressor';
-import { MediaImage, UserAvatar } from './MediaImage';
+import { ImageLightboxModal, MediaImage, UserAvatar } from './MediaImage';
 import { PostCard } from './PostCard';
 
 interface UserProfileViewProps {
@@ -31,6 +32,7 @@ interface UserProfileViewProps {
   followingIds: string[];
   savedPostIds: string[];
   blockedUserIds: string[];
+  isAdmin?: boolean;
   onToggleFollow: (uid: string) => void;
   onToggleSave: (postId: string) => void;
   onEditProfile: () => void;
@@ -50,6 +52,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   followingIds,
   savedPostIds,
   blockedUserIds,
+  isAdmin = false,
   onToggleFollow,
   onToggleSave,
   onEditProfile,
@@ -68,6 +71,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [userPosts, setUserPosts] = useState<Post[]>([]);
   const [tab, setTab] = useState<'posts' | 'media' | 'saved'>('posts');
   const [copied, setCopied] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
 
   const isOwn = profile?.uid === targetUid;
 
@@ -76,9 +80,11 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     if (isOwn && profile) {
       setUser(profile);
     } else {
-      getUserPublic(targetUid).then((u) => {
-        if (active) setUser(u);
-      });
+      getUserPublic(targetUid)
+        .then((u) => {
+          if (active) setUser(u);
+        })
+        .catch(() => {});
     }
     fetchUserPosts(targetUid)
       .then((list) => {
@@ -101,6 +107,20 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const isFollowing = followingIds.includes(user.uid);
   const isBlocked = blockedUserIds.includes(user.uid);
 
+  const handleProfileFollowClick = () => {
+    if (!isOwn) {
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              followersCount: Math.max(0, (prev.followersCount || 0) + (isFollowing ? -1 : 1)),
+            }
+          : prev
+      );
+    }
+    onToggleFollow(user.uid);
+  };
+
   const shownPosts =
     tab === 'saved'
       ? allPosts.filter((p) => savedPostIds.includes(p.id))
@@ -111,18 +131,55 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   return (
     <div className="space-y-5">
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden">
-        {/* Cover */}
-        <div className="h-36 sm:h-48 bg-gradient-to-r from-violet-600 via-blue-600 to-cyan-500 relative">
+        {/* Cover Photo (Ambient blur backdrop + full aspect object-contain foreground) */}
+        <div className="relative w-full h-44 sm:h-60 bg-gradient-to-r from-violet-600 via-blue-600 to-cyan-500 overflow-hidden">
           {user.coverURL && (
-            <MediaImage src={user.coverURL} alt={`${user.displayName} cover`} />
+            <button
+              type="button"
+              onClick={() =>
+                setLightboxImage({
+                  src: user.coverURL!,
+                  alt: `${user.displayName} cover`,
+                })
+              }
+              aria-label={t('viewFullImage')}
+              className="relative w-full h-full flex items-center justify-center cursor-zoom-in"
+            >
+              <img
+                src={user.coverURL}
+                alt=""
+                aria-hidden="true"
+                referrerPolicy="no-referrer"
+                className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-60"
+              />
+              <MediaImage
+                src={user.coverURL}
+                alt={`${user.displayName} cover`}
+                className="relative z-[1] w-full h-full object-contain"
+              />
+            </button>
           )}
         </div>
 
         <div className="px-5 pb-6">
-          <div className="-mt-12 flex flex-wrap items-end justify-between gap-4">
-            <div className="rounded-full p-1 bg-white dark:bg-[#0D1426]">
+          <div className="-mt-12 relative z-10 flex flex-wrap items-end justify-between gap-4">
+            <button
+              type="button"
+              onClick={() => {
+                if (user.photoURL) {
+                  setLightboxImage({
+                    src: user.photoURL,
+                    alt: user.displayName,
+                  });
+                }
+              }}
+              aria-label={user.photoURL ? t('viewFullImage') : user.displayName}
+              className={`rounded-full p-1 bg-white dark:bg-[#0D1426] ${
+                user.photoURL ? 'cursor-zoom-in' : 'cursor-default'
+              }`}
+            >
               <UserAvatar src={user.photoURL} name={user.displayName} sizeClass="w-24 h-24" />
-            </div>
+            </button>
 
             <div className="flex flex-wrap items-center gap-2 pt-3">
               {isOwn ? (
@@ -138,7 +195,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 <>
                   <button
                     type="button"
-                    onClick={() => onToggleFollow(user.uid)}
+                    onClick={handleProfileFollowClick}
                     className={`px-4 py-2 rounded-xl text-xs font-semibold min-h-[40px] ${
                       isFollowing
                         ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
@@ -291,6 +348,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               post={p}
               isFollowingAuthor={followingIds.includes(p.authorId)}
               isSaved={savedPostIds.includes(p.id)}
+              isAdmin={isAdmin}
               onToggleFollowAuthor={onToggleFollow}
               onToggleSave={onToggleSave}
               onOpenProfile={onOpenProfile}
@@ -301,6 +359,12 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
           ))
         )}
       </div>
+
+      <ImageLightboxModal
+        src={lightboxImage?.src || null}
+        alt={lightboxImage?.alt || ''}
+        onClose={() => setLightboxImage(null)}
+      />
     </div>
   );
 };
@@ -366,6 +430,22 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
           {t('editProfile')}
         </h1>
+
+        {coverURL && (
+          <div className="relative h-36 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
+            <img
+              src={coverURL}
+              alt=""
+              aria-hidden="true"
+              className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-50"
+            />
+            <MediaImage
+              src={coverURL}
+              alt={t('changeCover')}
+              className="relative z-[1] w-full h-full object-contain"
+            />
+          </div>
+        )}
 
         <div className="flex flex-wrap items-center gap-4">
           <UserAvatar src={photoURL} name={displayName || 'V'} sizeClass="w-16 h-16" />
@@ -499,27 +579,108 @@ export const FollowersFollowingView: React.FC<{
   const [tab, setTab] = useState<'followers' | 'following'>(initialTab);
   const [followerUids, setFollowerUids] = useState<string[]>([]);
   const [followingUids, setFollowingUids] = useState<string[]>([]);
+  const [resolvedUsers, setResolvedUsers] = useState<Record<string, UserPublic>>({});
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
 
   useEffect(() => {
-    getFollowerIds(targetUid).then(setFollowerUids).catch(() => {});
-    getFollowingIds(targetUid).then(setFollowingUids).catch(() => {});
-  }, [targetUid]);
+    setTab(initialTab);
+  }, [initialTab]);
 
-  const activeIds = tab === 'followers' ? followerUids : followingUids;
-  const list = users.filter((u) => activeIds.includes(u.uid));
+  const loadFollowLists = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [followers, following] = await Promise.all([
+        getFollowerIds(targetUid),
+        getFollowingIds(targetUid),
+      ]);
+      setFollowerUids(followers);
+      setFollowingUids(following);
+
+      const knownByUid = new Map<string, UserPublic>();
+      users.forEach((u) => knownByUid.set(u.uid, u));
+      if (profile) knownByUid.set(profile.uid, profile);
+
+      const neededUids = Array.from(new Set([...followers, ...following, targetUid]));
+      const missingUids = neededUids.filter((uid) => !knownByUid.has(uid));
+
+      if (missingUids.length > 0) {
+        const fetched = await fetchUsersByIds(missingUids);
+        fetched.forEach((u) => knownByUid.set(u.uid, u));
+      }
+
+      const nextMap: Record<string, UserPublic> = {};
+      knownByUid.forEach((u, uid) => {
+        nextMap[uid] = u;
+      });
+      setResolvedUsers(nextMap);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('followersLoadError'));
+    } finally {
+      setLoading(false);
+    }
+  }, [targetUid, users, profile, t]);
+
+  useEffect(() => {
+    loadFollowLists();
+  }, [loadFollowLists]);
+
+  // Reflect immediate follow/unfollow actions on own following list or viewed profile's followers list
+  const effectiveFollowerUids = useMemo(() => {
+    if (!profile || targetUid === profile.uid) return followerUids;
+    const amFollowing = myFollowingIds.includes(targetUid);
+    const existsInList = followerUids.includes(profile.uid);
+    if (amFollowing && !existsInList) return [profile.uid, ...followerUids];
+    if (!amFollowing && existsInList) return followerUids.filter((id) => id !== profile.uid);
+    return followerUids;
+  }, [followerUids, myFollowingIds, profile, targetUid]);
+
+  const effectiveFollowingUids = useMemo(() => {
+    if (profile && targetUid === profile.uid) {
+      return myFollowingIds;
+    }
+    return followingUids;
+  }, [followingUids, myFollowingIds, profile, targetUid]);
+
+  const activeIds = tab === 'followers' ? effectiveFollowerUids : effectiveFollowingUids;
+
+  const list = useMemo(() => {
+    const items: UserPublic[] = [];
+    for (const uid of activeIds) {
+      const userObj =
+        resolvedUsers[uid] ||
+        users.find((u) => u.uid === uid) ||
+        (profile && profile.uid === uid ? profile : undefined);
+      if (userObj) items.push(userObj);
+    }
+    return items;
+  }, [activeIds, resolvedUsers, users, profile]);
+
+  const targetUser =
+    resolvedUsers[targetUid] ||
+    users.find((u) => u.uid === targetUid) ||
+    (profile && profile.uid === targetUid ? profile : null);
 
   return (
     <div className="space-y-4">
-      <button
-        type="button"
-        onClick={onBack}
-        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
-      >
-        <BackIcon className="w-4 h-4" />
-        <span>{t('back')}</span>
-      </button>
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
+        >
+          <BackIcon className="w-4 h-4" />
+          <span>{t('back')}</span>
+        </button>
+        {targetUser && (
+          <span className="text-xs font-medium text-slate-500 truncate">
+            {targetUser.displayName} (@{targetUser.username})
+          </span>
+        )}
+      </div>
 
       <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">
         <button
@@ -531,7 +692,7 @@ export const FollowersFollowingView: React.FC<{
               : 'text-slate-600 dark:text-slate-400'
           }`}
         >
-          {t('followers')} ({followerUids.length})
+          {t('followers')} ({effectiveFollowerUids.length})
         </button>
         <button
           type="button"
@@ -542,13 +703,28 @@ export const FollowersFollowingView: React.FC<{
               : 'text-slate-600 dark:text-slate-400'
           }`}
         >
-          {t('following')} ({followingUids.length})
+          {t('following')} ({effectiveFollowingUids.length})
         </button>
       </div>
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
-        {list.length === 0 ? (
-          <p className="p-8 text-center text-xs text-slate-500">-</p>
+        {loading ? (
+          <p className="p-8 text-center text-xs text-slate-500">{t('loading')}</p>
+        ) : error ? (
+          <div className="p-6 text-center space-y-3">
+            <p className="text-xs text-rose-600">{error}</p>
+            <button
+              type="button"
+              onClick={loadFollowLists}
+              className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold"
+            >
+              {t('retry')}
+            </button>
+          </div>
+        ) : list.length === 0 ? (
+          <p className="p-8 text-center text-xs text-slate-500">
+            {tab === 'followers' ? t('noFollowersYet') : t('noFollowingYet')}
+          </p>
         ) : (
           list.map((u) => {
             const isF = myFollowingIds.includes(u.uid);
@@ -557,13 +733,20 @@ export const FollowersFollowingView: React.FC<{
                 <button
                   type="button"
                   onClick={() => onOpenProfile(u.uid)}
-                  className="flex items-center gap-3 text-start min-w-0"
+                  className="flex items-center gap-3 text-start min-w-0 flex-1 group"
                 >
                   <UserAvatar src={u.photoURL} name={u.displayName} />
                   <div className="min-w-0">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
-                      {u.displayName}
-                    </p>
+                    <div className="flex items-center gap-1.5">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-white group-hover:text-violet-600 dark:group-hover:text-cyan-400 truncate">
+                        {u.displayName}
+                      </p>
+                      {u.isVerified && (
+                        <span className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-blue-600 text-white shrink-0">
+                          <Check className="w-2.5 h-2.5" />
+                        </span>
+                      )}
+                    </div>
                     <p className="text-xs text-slate-500 truncate">@{u.username}</p>
                   </div>
                 </button>
@@ -571,10 +754,10 @@ export const FollowersFollowingView: React.FC<{
                   <button
                     type="button"
                     onClick={() => onToggleFollow(u.uid)}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-medium ${
+                    className={`px-3.5 py-1.5 rounded-xl text-xs font-medium shrink-0 ${
                       isF
                         ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                        : 'bg-violet-600 text-white'
+                        : 'bg-violet-600 text-white hover:bg-violet-700'
                     }`}
                   >
                     {isF ? t('unfollow') : t('follow')}

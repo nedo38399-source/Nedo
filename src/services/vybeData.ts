@@ -9,6 +9,7 @@ import {
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -89,6 +90,22 @@ export async function listActiveUsers(max = 30): Promise<UserPublic[]> {
   }
 }
 
+export async function fetchUsersByIds(uids: string[]): Promise<UserPublic[]> {
+  const uniqueIds = Array.from(new Set(uids.filter((id) => typeof id === 'string' && id.trim().length > 0)));
+  if (uniqueIds.length === 0) return [];
+  const results = await Promise.all(
+    uniqueIds.map(async (uid) => {
+      try {
+        const snap = await getDoc(doc(db, 'users', uid));
+        return snap.exists() ? ({ uid: snap.id, ...snap.data() } as UserPublic) : null;
+      } catch {
+        return null;
+      }
+    })
+  );
+  return results.filter((u): u is UserPublic => u !== null);
+}
+
 export async function updateUserPublicProfile(
   uid: string,
   updates: Partial<
@@ -141,41 +158,77 @@ export async function toggleFollowUser(
 ): Promise<boolean> {
   const followId = `${follower.uid}_${target.uid}`;
   const path = `follows/${followId}`;
+  const followRef = doc(db, 'follows', followId);
+  const targetRef = doc(db, 'users', target.uid);
+  const followerRef = doc(db, 'users', follower.uid);
   try {
-    if (currentlyFollowing) {
-      await deleteDoc(doc(db, 'follows', followId));
-      await updateDoc(doc(db, 'users', target.uid), {
-        followersCount: Math.max(0, (target.followersCount || 0) - 1),
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'users', follower.uid), {
-        followingCount: Math.max(0, (follower.followingCount || 0) - 1),
-        updatedAt: serverTimestamp(),
-      });
-      return false;
-    } else {
-      await setDoc(doc(db, 'follows', followId), {
-        followerId: follower.uid,
-        followingId: target.uid,
-        createdAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'users', target.uid), {
-        followersCount: increment(1),
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'users', follower.uid), {
-        followingCount: increment(1),
-        updatedAt: serverTimestamp(),
-      });
+    const nowFollowing = await runTransaction(db, async (tx) => {
+      const [followSnap, targetSnap, followerSnap] = await Promise.all([
+        tx.get(followRef),
+        tx.get(targetRef),
+        tx.get(followerRef),
+      ]);
+
+      const currentTargetFollowers = targetSnap.exists()
+        ? Number(targetSnap.data().followersCount ?? 0)
+        : Number(target.followersCount ?? 0);
+      const currentFollowerFollowing = followerSnap.exists()
+        ? Number(followerSnap.data().followingCount ?? 0)
+        : Number(follower.followingCount ?? 0);
+
+      if (currentlyFollowing) {
+        if (!followSnap.exists()) {
+          return false;
+        }
+        tx.delete(followRef);
+        if (targetSnap.exists() && currentTargetFollowers > 0) {
+          tx.update(targetRef, {
+            followersCount: currentTargetFollowers - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (followerSnap.exists() && currentFollowerFollowing > 0) {
+          tx.update(followerRef, {
+            followingCount: currentFollowerFollowing - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return false;
+      } else {
+        if (followSnap.exists()) {
+          return true;
+        }
+        tx.set(followRef, {
+          followerId: follower.uid,
+          followingId: target.uid,
+          createdAt: serverTimestamp(),
+        });
+        if (targetSnap.exists()) {
+          tx.update(targetRef, {
+            followersCount: currentTargetFollowers + 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (followerSnap.exists()) {
+          tx.update(followerRef, {
+            followingCount: currentFollowerFollowing + 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return true;
+      }
+    });
+
+    if (nowFollowing && !currentlyFollowing) {
       await createNotification({
         recipientId: target.uid,
         actor: follower,
         type: 'follow',
         targetId: follower.uid,
         message: `${follower.displayName} started following you.`,
-      });
-      return true;
+      }).catch(() => {});
     }
+    return nowFollowing;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -350,34 +403,54 @@ export async function togglePostLike(
   currentlyLiked: boolean
 ): Promise<boolean> {
   const path = `posts/${post.id}/likes/${actor.uid}`;
+  const likeRef = doc(db, 'posts', post.id, 'likes', actor.uid);
+  const postRef = doc(db, 'posts', post.id);
   try {
-    if (currentlyLiked) {
-      await deleteDoc(doc(db, 'posts', post.id, 'likes', actor.uid));
-      await updateDoc(doc(db, 'posts', post.id), {
-        likesCount: Math.max(0, (post.likesCount || 0) - 1),
-        updatedAt: serverTimestamp(),
-      });
-      return false;
-    } else {
-      await setDoc(doc(db, 'posts', post.id, 'likes', actor.uid), {
-        userId: actor.uid,
-        createdAt: serverTimestamp(),
-      });
-      await updateDoc(doc(db, 'posts', post.id), {
-        likesCount: increment(1),
-        updatedAt: serverTimestamp(),
-      });
-      if (post.authorId !== actor.uid) {
-        await createNotification({
-          recipientId: post.authorId,
-          actor,
-          type: 'like',
-          targetId: post.id,
-          message: `${actor.displayName} liked your post.`,
-        });
+    const nowLiked = await runTransaction(db, async (tx) => {
+      const [likeSnap, postSnap] = await Promise.all([tx.get(likeRef), tx.get(postRef)]);
+      if (!postSnap.exists()) {
+        throw new Error('Post no longer exists.');
       }
-      return true;
+      const currentLikes = Number(postSnap.data().likesCount ?? post.likesCount ?? 0);
+
+      if (currentlyLiked) {
+        if (!likeSnap.exists()) {
+          return false;
+        }
+        tx.delete(likeRef);
+        if (currentLikes > 0) {
+          tx.update(postRef, {
+            likesCount: currentLikes - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return false;
+      } else {
+        if (likeSnap.exists()) {
+          return true;
+        }
+        tx.set(likeRef, {
+          userId: actor.uid,
+          createdAt: serverTimestamp(),
+        });
+        tx.update(postRef, {
+          likesCount: currentLikes + 1,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+    });
+
+    if (nowLiked && !currentlyLiked && post.authorId !== actor.uid) {
+      await createNotification({
+        recipientId: post.authorId,
+        actor,
+        type: 'like',
+        targetId: post.id,
+        message: `${actor.displayName} liked your post.`,
+      }).catch(() => {});
     }
+    return nowLiked;
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -401,7 +474,7 @@ export async function fetchPostComments(postId: string): Promise<PostComment[]> 
     const q = query(
       collection(db, 'posts', postId, 'comments'),
       orderBy('createdAt', 'asc'),
-      limit(50)
+      limit(100)
     );
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment));
@@ -410,38 +483,116 @@ export async function fetchPostComments(postId: string): Promise<PostComment[]> 
   }
 }
 
+export function subscribePostComments(
+  postId: string,
+  onData: (comments: PostComment[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const q = query(
+    collection(db, 'posts', postId, 'comments'),
+    orderBy('createdAt', 'asc'),
+    limit(100)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment)));
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+}
+
 export async function addPostComment(
   post: Post,
   actor: UserPublic,
   content: string
-): Promise<void> {
+): Promise<string> {
+  const trimmed = content.trim().slice(0, 800);
+  if (!trimmed) {
+    throw new Error('Comment cannot be empty.');
+  }
   const commentId = makeId('cmt');
   const path = `posts/${post.id}/comments/${commentId}`;
+  const commentRef = doc(db, 'posts', post.id, 'comments', commentId);
+  const postRef = doc(db, 'posts', post.id);
+  const safeUsername =
+    actor.username && actor.username.trim().length >= 3
+      ? actor.username.trim().slice(0, 30)
+      : `user_${actor.uid.slice(0, 8)}`;
+  const safeName =
+    actor.displayName && actor.displayName.trim().length >= 1
+      ? actor.displayName.trim().slice(0, 60)
+      : safeUsername;
   try {
     const payload: Record<string, unknown> = {
       authorId: actor.uid,
-      authorName: actor.displayName,
-      authorUsername: actor.username,
-      content: content.trim().slice(0, 800),
+      authorName: safeName,
+      authorUsername: safeUsername,
+      content: trimmed,
       createdAt: serverTimestamp(),
     };
     if (actor.photoURL) payload.authorPhoto = actor.photoURL;
-    await setDoc(doc(db, 'posts', post.id, 'comments', commentId), payload);
-    await updateDoc(doc(db, 'posts', post.id), {
-      commentsCount: increment(1),
-      updatedAt: serverTimestamp(),
+
+    await runTransaction(db, async (tx) => {
+      const postSnap = await tx.get(postRef);
+      if (!postSnap.exists()) {
+        throw new Error('Post no longer exists.');
+      }
+      const currentCount = Number(postSnap.data().commentsCount ?? 0);
+      tx.set(commentRef, payload);
+      tx.update(postRef, {
+        commentsCount: currentCount + 1,
+        updatedAt: serverTimestamp(),
+      });
     });
+
     if (post.authorId !== actor.uid) {
       await createNotification({
         recipientId: post.authorId,
         actor,
         type: 'comment',
         targetId: post.id,
-        message: `${actor.displayName} commented: "${content.trim().slice(0, 60)}"`,
-      });
+        message: `${safeName} commented: "${trimmed.slice(0, 60)}"`,
+      }).catch(() => {});
     }
+    return commentId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function deletePostComment(
+  postId: string,
+  commentId: string,
+  fallbackCurrentCount = 0
+): Promise<void> {
+  const path = `posts/${postId}/comments/${commentId}`;
+  const commentRef = doc(db, 'posts', postId, 'comments', commentId);
+  const postRef = doc(db, 'posts', postId);
+  try {
+    await runTransaction(db, async (tx) => {
+      const [commentSnap, postSnap] = await Promise.all([
+        tx.get(commentRef),
+        tx.get(postRef),
+      ]);
+      if (!commentSnap.exists()) {
+        return;
+      }
+      tx.delete(commentRef);
+      if (postSnap.exists()) {
+        const currentCount = Number(postSnap.data().commentsCount ?? fallbackCurrentCount ?? 0);
+        if (currentCount > 0) {
+          tx.update(postRef, {
+            commentsCount: currentCount - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
   }
 }
 

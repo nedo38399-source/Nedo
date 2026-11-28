@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { translations, type TranslationKey } from '../i18n/translations';
 import type { Language } from '../types/vybe';
 
@@ -13,8 +13,12 @@ const LanguageContext = createContext<LanguageContextValue | undefined>(undefine
 
 export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [language, setLanguageState] = useState<Language>(() => {
-    const saved = localStorage.getItem('vybe_lang');
-    return saved === 'ar' ? 'ar' : 'en';
+    try {
+      const saved = localStorage.getItem('vybe_lang');
+      return saved === 'ar' ? 'ar' : 'en';
+    } catch {
+      return 'en';
+    }
   });
 
   const isRTL = language === 'ar';
@@ -22,19 +26,31 @@ export const LanguageProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   useEffect(() => {
     document.documentElement.lang = language;
     document.documentElement.dir = isRTL ? 'rtl' : 'ltr';
-    localStorage.setItem('vybe_lang', language);
+    try {
+      localStorage.setItem('vybe_lang', language);
+    } catch {
+      // ignore storage restrictions
+    }
   }, [language, isRTL]);
 
-  const setLanguage = (lang: Language) => {
+  const setLanguage = useCallback((lang: Language) => {
     setLanguageState(lang);
-  };
+  }, []);
 
-  const t = (key: TranslationKey): string => {
-    return translations[language][key] || translations.en[key] || key;
-  };
+  const t = useCallback(
+    (key: TranslationKey): string => {
+      return translations[language][key] || translations.en[key] || key;
+    },
+    [language]
+  );
+
+  const value = useMemo(
+    () => ({ language, isRTL, setLanguage, t }),
+    [language, isRTL, setLanguage, t]
+  );
 
   return (
-    <LanguageContext.Provider value={{ language, isRTL, setLanguage, t }}>
+    <LanguageContext.Provider value={value}>
       {children}
     </LanguageContext.Provider>
   );

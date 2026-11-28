@@ -445,11 +445,9 @@ service cloud.firestore {
 
     match /follows/{followId} {
       allow get: if isValidId(followId) && isSignedIn();
-      allow list: if isSignedIn() && (
-        resource.data.followerId == request.auth.uid ||
-        resource.data.followingId == request.auth.uid ||
-        isBootstrapAdmin()
-      );
+      allow list: if isSignedIn() &&
+        resource.data.followerId is string &&
+        resource.data.followingId is string;
       allow create: if isValidId(followId) && isNotSuspended() &&
         isValidFollow(incoming()) &&
         incoming().followerId == request.auth.uid &&

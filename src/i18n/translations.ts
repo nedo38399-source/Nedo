@@ -233,6 +233,18 @@ export const translations = {
     maintenanceMode: 'Maintenance Mode',
     allowRegistrations: 'Allow New Registrations',
     monetizationEnabled: 'Enable Monetization UI',
+
+    // Comments, Follows, Media & Smart Feed
+    noCommentsYet: 'No comments yet. Start the conversation!',
+    deleteComment: 'Delete comment',
+    commentsLoadError: 'Could not load comments.',
+    noFollowersYet: 'No followers yet.',
+    noFollowingYet: 'Not following anyone yet.',
+    followersLoadError: 'Could not load follow list.',
+    viewFullImage: 'View full image',
+    notInterested: 'Not interested',
+    postHiddenNotice: 'Post hidden from your feed.',
+    undo: 'Undo',
   },
   ar: {
     appName: 'VYBE',
@@ -468,6 +480,18 @@ export const translations = {
     maintenanceMode: 'وضع الصيانة',
     allowRegistrations: 'السماح بالتسجيل الجديد',
     monetizationEnabled: 'إظهار واجهة الاشتراكات',
+
+    // Comments, Follows, Media & Smart Feed
+    noCommentsYet: 'لا توجد تعليقات بعد. كن أول من يعلق!',
+    deleteComment: 'حذف التعليق',
+    commentsLoadError: 'تعذر تحميل التعليقات.',
+    noFollowersYet: 'لا يوجد متابعون بعد.',
+    noFollowingYet: 'لا يتابع أحداً بعد.',
+    followersLoadError: 'تعذر تحميل قائمة المتابعة.',
+    viewFullImage: 'عرض الصورة كاملة',
+    notInterested: 'غير مهتم',
+    postHiddenNotice: 'تم إخفاء المنشور من خلاصتك.',
+    undo: 'تراجع',
   },
 } as const;
 

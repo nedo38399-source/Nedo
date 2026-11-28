@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ChevronDown,
   ChevronUp,
@@ -6,30 +6,41 @@ import {
   MessageCircle,
   Pause,
   Play,
+  Send,
   Share2,
+  Trash2,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { incrementPostShare, togglePostLike } from '../services/vybeData';
-import type { Post } from '../types/vybe';
-import { sanitizeExternalUrl } from '../utils/imageCompressor';
+import {
+  addPostComment,
+  deletePostComment,
+  incrementPostShare,
+  subscribePostComments,
+  togglePostLike,
+} from '../services/vybeData';
+import type { Post, PostComment } from '../types/vybe';
+import { formatRelativeTime, sanitizeExternalUrl } from '../utils/imageCompressor';
 import { UserAvatar } from './MediaImage';
 
 interface ShortVideosViewProps {
   posts: Post[];
+  isAdmin?: boolean;
   onOpenProfile: (uid: string) => void;
   onOpenCreateVideo: () => void;
 }
 
 export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   posts,
+  isAdmin = false,
   onOpenProfile,
   onOpenCreateVideo,
 }) => {
   const { profile } = useAuth();
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const videos = useMemo(
     () => posts.filter((p) => p.type === 'video' && p.mediaUrls && p.mediaUrls.length > 0),
     [posts]
@@ -39,9 +50,39 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   const [playing, setPlaying] = useState(true);
   const [muted, setMuted] = useState(true);
   const [likedIds, setLikedIds] = useState<string[]>([]);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [comments, setComments] = useState<PostComment[]>([]);
+  const [commentsLoading, setCommentsLoading] = useState(false);
+  const [commentsError, setCommentsError] = useState('');
+  const [commentsRetryKey, setCommentsRetryKey] = useState(0);
+  const [commentText, setCommentText] = useState('');
+  const [submittingComment, setSubmittingComment] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
-  if (videos.length === 0) {
+  const current = videos.length > 0 ? videos[Math.min(index, videos.length - 1)] : null;
+
+  useEffect(() => {
+    if (!commentsOpen || !current) return;
+    setCommentsLoading(true);
+    setCommentsError('');
+    const unsub = subscribePostComments(
+      current.id,
+      (list) => {
+        setComments(list);
+        setCommentsLoading(false);
+        setCommentsError('');
+      },
+      (err) => {
+        setCommentsLoading(false);
+        setCommentsError(err instanceof Error ? err.message : tRef.current('commentsLoadError'));
+      }
+    );
+    return () => unsub();
+  }, [commentsOpen, current?.id, commentsRetryKey]);
+
+  if (!current) {
     return (
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-12 text-center space-y-4">
         <p className="text-sm text-slate-600 dark:text-slate-300">{t('noVideosYet')}</p>
@@ -55,8 +96,6 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
       </div>
     );
   }
-
-  const current = videos[Math.min(index, videos.length - 1)];
 
   const togglePlay = () => {
     const el = videoRef.current;
@@ -79,6 +118,18 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
     await togglePostLike(current, profile, isLiked).catch(() => {});
   };
 
+  const handleAddComment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !commentText.trim() || submittingComment) return;
+    setSubmittingComment(true);
+    try {
+      await addPostComment(current, profile, commentText.trim());
+      setCommentText('');
+    } finally {
+      setSubmittingComment(false);
+    }
+  };
+
   return (
     <div className="max-w-md mx-auto">
       <div className="relative rounded-3xl overflow-hidden bg-slate-950 border border-slate-800 aspect-[9/16] max-h-[78vh] w-full flex items-center justify-center">
@@ -91,7 +142,7 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
           muted={muted}
           playsInline
           onClick={togglePlay}
-          className="w-full h-full object-cover cursor-pointer"
+          className="w-full h-full object-contain cursor-pointer"
         />
 
         {/* Scrim */}
@@ -143,7 +194,7 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
             <p className="text-xs text-white/90 line-clamp-3">{current.content}</p>
           </div>
 
-          <div className="flex flex-col items-center gap-3 shrink-0">
+          <div className="flex flex-col items-center gap-2.5 shrink-0">
             <button
               type="button"
               onClick={handleLike}
@@ -161,11 +212,15 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
 
             <button
               type="button"
-              onClick={() => onOpenProfile(current.authorId)}
+              onClick={() => setCommentsOpen(true)}
+              aria-label={t('comments')}
               className="w-11 h-11 rounded-full bg-black/50 text-white flex items-center justify-center backdrop-blur-sm"
             >
               <MessageCircle className="w-5 h-5" />
             </button>
+            <span className="text-[11px] font-medium text-white tabular-nums">
+              {current.commentsCount || 0}
+            </span>
 
             <button
               type="button"
@@ -197,6 +252,103 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Comments Overlay Sheet */}
+        {commentsOpen && (
+          <div className="absolute inset-x-0 bottom-0 top-1/4 z-20 bg-white dark:bg-[#0D1426] rounded-t-3xl border-t border-slate-200 dark:border-slate-800 p-4 flex flex-col">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                {t('comments')} ({Math.max(current.commentsCount || 0, comments.length)})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setCommentsOpen(false)}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto py-3 space-y-2.5">
+              {commentsLoading ? (
+                <p className="text-xs text-slate-500 text-center py-6">{t('loading')}</p>
+              ) : commentsError ? (
+                <div className="text-center py-6 space-y-2">
+                  <p className="text-xs text-rose-600">{commentsError}</p>
+                  <button
+                    type="button"
+                    onClick={() => setCommentsRetryKey((k) => k + 1)}
+                    className="px-3 py-1.5 rounded-lg bg-violet-600 text-white text-xs font-semibold"
+                  >
+                    {t('retry')}
+                  </button>
+                </div>
+              ) : comments.length === 0 ? (
+                <p className="text-xs text-slate-500 text-center py-6">{t('noCommentsYet')}</p>
+              ) : (
+                comments.map((c) => {
+                  const canDelete = profile?.uid === c.authorId || isAdmin;
+                  return (
+                    <div key={c.id} className="flex items-start gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCommentsOpen(false);
+                          onOpenProfile(c.authorId);
+                        }}
+                      >
+                        <UserAvatar src={c.authorPhoto} name={c.authorName} sizeClass="w-7 h-7" />
+                      </button>
+                      <div className="flex-1 min-w-0 rounded-xl bg-slate-50 dark:bg-slate-900 px-3 py-2">
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold text-slate-900 dark:text-white truncate">
+                            {c.authorName} ·{' '}
+                            <span className="text-slate-400 font-normal">
+                              @{c.authorUsername} · {formatRelativeTime(c.createdAt, language)}
+                            </span>
+                          </span>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                deletePostComment(current.id, c.id, current.commentsCount || 0)
+                              }
+                              aria-label={t('deleteComment')}
+                              className="text-slate-400 hover:text-rose-600 shrink-0"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-200 break-words">
+                          {c.content}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form onSubmit={handleAddComment} className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+              <input
+                type="text"
+                value={commentText}
+                onChange={(e) => setCommentText(e.target.value)}
+                placeholder={t('writeComment')}
+                maxLength={800}
+                className="flex-1 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-white"
+              />
+              <button
+                type="submit"
+                disabled={submittingComment || !commentText.trim()}
+                className="w-9 h-9 rounded-xl bg-violet-600 text-white disabled:opacity-50 flex items-center justify-center shrink-0"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
+          </div>
+        )}
       </div>
     </div>
   );

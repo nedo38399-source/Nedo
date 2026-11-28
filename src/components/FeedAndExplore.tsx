@@ -1,7 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Hash, Plus, Search as SearchIcon, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
+import {
+  loadFeedTelemetry,
+  markPostNotInterested,
+  rankFeedPosts,
+  rankTrendingPosts,
+  recordPostDwell,
+  recordPostImpression,
+  unmarkPostNotInterested,
+} from '../services/feedAlgorithm';
 import type {
   Advertisement,
   Community,
@@ -13,12 +22,65 @@ import { sanitizeExternalUrl } from '../utils/imageCompressor';
 import { MediaImage, UserAvatar } from './MediaImage';
 import { PostCard } from './PostCard';
 
+const FeedPostTracker: React.FC<{
+  post: Post;
+  children: React.ReactNode;
+}> = ({ post, children }) => {
+  const ref = useRef<HTMLDivElement | null>(null);
+  const enteredAtRef = useRef<number | null>(null);
+  const impressionLoggedRef = useRef(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+
+    const flushDwell = () => {
+      if (enteredAtRef.current !== null) {
+        const dwell = Date.now() - enteredAtRef.current;
+        enteredAtRef.current = null;
+        if (dwell >= 400) {
+          recordPostDwell(post.id, dwell, post.authorId, post.hashtags || []);
+        }
+      }
+    };
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        if (entry.isIntersecting) {
+          if (!impressionLoggedRef.current) {
+            impressionLoggedRef.current = true;
+            recordPostImpression(post.id);
+          }
+          if (enteredAtRef.current === null) {
+            enteredAtRef.current = Date.now();
+          }
+        } else {
+          flushDwell();
+        }
+      },
+      { threshold: 0.55 }
+    );
+
+    observer.observe(el);
+    return () => {
+      flushDwell();
+      observer.disconnect();
+    };
+  }, [post.id, post.authorId, post.hashtags]);
+
+  return <div ref={ref}>{children}</div>;
+};
+
 interface HomeFeedProps {
   posts: Post[];
+  users?: UserPublic[];
   ads: Advertisement[];
   followingIds: string[];
   savedPostIds: string[];
   blockedUserIds: string[];
+  isAdmin?: boolean;
   onToggleFollow: (uid: string) => void;
   onToggleSave: (postId: string) => void;
   onOpenProfile: (uid: string) => void;
@@ -30,10 +92,12 @@ interface HomeFeedProps {
 
 export const HomeFeedView: React.FC<HomeFeedProps> = ({
   posts,
+  users = [],
   ads,
   followingIds,
   savedPostIds,
   blockedUserIds,
+  isAdmin = false,
   onToggleFollow,
   onToggleSave,
   onOpenProfile,
@@ -45,28 +109,66 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
   const { profile } = useAuth();
   const { t } = useLanguage();
   const [tab, setTab] = useState<'for_you' | 'following' | 'popular'>('for_you');
+  const [telemetryVersion, setTelemetryVersion] = useState(0);
+  const [lastHiddenPost, setLastHiddenPost] = useState<Post | null>(null);
+
+  const creatorFollowersMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    users.forEach((u) => {
+      map[u.uid] = u.followersCount || 0;
+    });
+    return map;
+  }, [users]);
 
   const visiblePosts = useMemo(() => {
-    const filtered = posts.filter((p) => !blockedUserIds.includes(p.authorId));
+    const telemetry = loadFeedTelemetry();
+    const hiddenSet = new Set(telemetry.hiddenPostIds);
+    const filtered = posts.filter(
+      (p) => !blockedUserIds.includes(p.authorId) && !hiddenSet.has(p.id)
+    );
+
     if (tab === 'following') {
       return filtered.filter(
         (p) => followingIds.includes(p.authorId) || p.authorId === profile?.uid
       );
     }
     if (tab === 'popular') {
-      return [...filtered].sort(
-        (a, b) =>
-          b.likesCount + b.commentsCount * 2 - (a.likesCount + a.commentsCount * 2)
-      );
+      return rankTrendingPosts(filtered, blockedUserIds).map((r) => r.post);
     }
-    // Interest-boosted For You feed
-    const interests = new Set((profile?.interests || []).map((i) => i.toLowerCase()));
-    return [...filtered].sort((a, b) => {
-      const aMatch = (a.hashtags || []).some((h) => interests.has(h)) ? 1 : 0;
-      const bMatch = (b.hashtags || []).some((h) => interests.has(h)) ? 1 : 0;
-      return bMatch - aMatch;
-    });
-  }, [posts, blockedUserIds, tab, followingIds, profile]);
+
+    return rankFeedPosts({
+      posts: filtered,
+      viewerUid: profile?.uid,
+      viewerInterests: profile?.interests || [],
+      followingIds,
+      savedPostIds,
+      blockedUserIds,
+      creatorFollowersMap,
+      telemetry,
+    }).map((r) => r.post);
+  }, [
+    posts,
+    blockedUserIds,
+    tab,
+    followingIds,
+    profile,
+    savedPostIds,
+    creatorFollowersMap,
+    telemetryVersion,
+  ]);
+
+  const handleNotInterested = (post: Post) => {
+    markPostNotInterested(post);
+    setLastHiddenPost(post);
+    setTelemetryVersion((v) => v + 1);
+  };
+
+  const handleUndoHide = () => {
+    if (!lastHiddenPost) return;
+    unmarkPostNotInterested(lastHiddenPost);
+    setLastHiddenPost(null);
+    setTelemetryVersion((v) => v + 1);
+  };
 
   const activeAd = ads.find((a) => a.status === 'active');
 
@@ -120,6 +222,19 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
         ))}
       </div>
 
+      {lastHiddenPost && (
+        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
+          <span className="text-slate-600 dark:text-slate-300">{t('postHiddenNotice')}</span>
+          <button
+            type="button"
+            onClick={handleUndoHide}
+            className="font-semibold text-violet-600 dark:text-cyan-400 hover:underline shrink-0"
+          >
+            {t('undo')}
+          </button>
+        </div>
+      )}
+
       {/* Optional Active Sponsored Ad Card */}
       {activeAd && (
         <div className="rounded-2xl border border-violet-200 dark:border-violet-900/50 bg-gradient-to-br from-violet-50/70 via-white to-cyan-50/40 dark:from-[#12172E] dark:to-[#0D1426] p-4 sm:p-5">
@@ -134,8 +249,12 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
           </h3>
           <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">{activeAd.body}</p>
           {activeAd.imageUrl && (
-            <div className="mt-3 rounded-xl overflow-hidden aspect-[16/9] border border-slate-200 dark:border-slate-800">
-              <MediaImage src={activeAd.imageUrl} alt={activeAd.title} />
+            <div className="mt-3 rounded-xl overflow-hidden max-h-72 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center">
+              <MediaImage
+                src={activeAd.imageUrl}
+                alt={activeAd.title}
+                className="w-full h-auto max-h-72 object-contain"
+              />
             </div>
           )}
           {activeAd.targetUrl && (
@@ -162,18 +281,21 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
       ) : (
         <div className="space-y-4">
           {visiblePosts.map((post) => (
-            <PostCard
-              key={post.id}
-              post={post}
-              isFollowingAuthor={followingIds.includes(post.authorId)}
-              isSaved={savedPostIds.includes(post.id)}
-              onToggleFollowAuthor={onToggleFollow}
-              onToggleSave={onToggleSave}
-              onOpenProfile={onOpenProfile}
-              onSelectHashtag={onSelectHashtag}
-              onEditPost={onEditPost}
-              onReportPost={onReportPost}
-            />
+            <FeedPostTracker key={post.id} post={post}>
+              <PostCard
+                post={post}
+                isFollowingAuthor={followingIds.includes(post.authorId)}
+                isSaved={savedPostIds.includes(post.id)}
+                isAdmin={isAdmin}
+                onToggleFollowAuthor={onToggleFollow}
+                onToggleSave={onToggleSave}
+                onOpenProfile={onOpenProfile}
+                onSelectHashtag={onSelectHashtag}
+                onEditPost={onEditPost}
+                onReportPost={onReportPost}
+                onNotInterested={handleNotInterested}
+              />
+            </FeedPostTracker>
           ))}
         </div>
       )}
@@ -186,6 +308,7 @@ interface ExploreViewProps {
   users: UserPublic[];
   communities: Community[];
   followingIds: string[];
+  blockedUserIds?: string[];
   onToggleFollow: (uid: string) => void;
   onOpenProfile: (uid: string) => void;
   onOpenCommunity: (c: Community) => void;
@@ -197,6 +320,7 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   users,
   communities,
   followingIds,
+  blockedUserIds = [],
   onToggleFollow,
   onOpenProfile,
   onOpenCommunity,
@@ -205,33 +329,41 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
   const { profile } = useAuth();
   const { t } = useLanguage();
 
+  const rankedTrending = useMemo(
+    () => rankTrendingPosts(posts, blockedUserIds),
+    [posts, blockedUserIds]
+  );
+
   const trendingTags = useMemo(() => {
-    const counts = new Map<string, number>();
-    posts.forEach((p) => {
-      (p.hashtags || []).forEach((tag) => {
-        counts.set(tag, (counts.get(tag) || 0) + 1);
+    const weights = new Map<string, { count: number; score: number }>();
+    rankedTrending.forEach(({ post, score }) => {
+      (post.hashtags || []).forEach((tag) => {
+        const clean = tag.toLowerCase();
+        const prev = weights.get(clean) || { count: 0, score: 0 };
+        weights.set(clean, {
+          count: prev.count + 1,
+          score: prev.score + Math.max(1, score),
+        });
       });
     });
-    return Array.from(counts.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 10);
-  }, [posts]);
+    return Array.from(weights.entries())
+      .sort((a, b) => b[1].score - a[1].score)
+      .slice(0, 10)
+      .map(([tag, info]) => [tag, info.count] as [string, number]);
+  }, [rankedTrending]);
 
   const creators = useMemo(
     () =>
       users
-        .filter((u) => u.uid !== profile?.uid)
+        .filter((u) => u.uid !== profile?.uid && !blockedUserIds.includes(u.uid))
         .sort((a, b) => (b.followersCount || 0) - (a.followersCount || 0))
         .slice(0, 6),
-    [users, profile?.uid]
+    [users, profile?.uid, blockedUserIds]
   );
 
   const trendingPosts = useMemo(
-    () =>
-      [...posts]
-        .sort((a, b) => b.likesCount + b.commentsCount - (a.likesCount + a.commentsCount))
-        .slice(0, 6),
-    [posts]
+    () => rankedTrending.slice(0, 6).map((r) => r.post),
+    [rankedTrending]
   );
 
   return (

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Image as ImageIcon } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Image as ImageIcon, X } from 'lucide-react';
 
 interface MediaImageProps {
   src?: string;
@@ -15,6 +15,10 @@ export const MediaImage: React.FC<MediaImageProps> = ({
   fallbackText,
 }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (!src || failed) {
     return (
@@ -50,6 +54,11 @@ export const UserAvatar: React.FC<{
   sizeClass?: string;
 }> = ({ src, name, sizeClass = 'w-10 h-10' }) => {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
   const initials = (name || 'V')
     .split(' ')
     .map((p) => p[0])
@@ -74,7 +83,54 @@ export const UserAvatar: React.FC<{
       alt={name}
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
-      className={`${sizeClass} rounded-full object-cover shrink-0 bg-slate-200 dark:bg-slate-800`}
+      className={`${sizeClass} rounded-full object-cover object-center shrink-0 bg-slate-200 dark:bg-slate-800`}
     />
+  );
+};
+
+export const ImageLightboxModal: React.FC<{
+  src: string | null;
+  alt: string;
+  onClose: () => void;
+}> = ({ src, alt, onClose }) => {
+  useEffect(() => {
+    if (!src) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [src, onClose]);
+
+  if (!src) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4"
+      onClick={onClose}
+      role="dialog"
+      aria-modal="true"
+      aria-label={alt}
+    >
+      <button
+        type="button"
+        onClick={onClose}
+        aria-label="Close"
+        className="absolute top-4 end-4 w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white flex items-center justify-center transition-colors"
+      >
+        <X className="w-5 h-5" />
+      </button>
+      <div
+        className="max-w-5xl max-h-[88vh] flex items-center justify-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <img
+          src={src}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          className="max-w-full max-h-[88vh] w-auto h-auto object-contain rounded-2xl shadow-2xl"
+        />
+      </div>
+    </div>
   );
 };

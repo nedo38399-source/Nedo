@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Bell,
   Compass,
@@ -50,6 +50,7 @@ import {
 import { AdminDashboard } from './components/AdminDashboard';
 import {
   getFollowingIds,
+  getUserPublic,
   listActiveAds,
   listActiveUsers,
   startOrOpenConversation,
@@ -184,17 +185,45 @@ const VybeShell: React.FC = () => {
   const blockedUserIds = privateData?.blockedUserIds || [];
   const unreadNotifCount = notifications.filter((n) => !n.read).length;
 
+  const pendingFollowUidsRef = useRef<Set<string>>(new Set());
+
   const handleToggleFollow = async (targetUid: string) => {
-    const target = users.find((u) => u.uid === targetUid);
-    if (!target || target.uid === profile.uid) return;
-    const isF = followingIds.includes(targetUid);
-    setFollowingIds((prev) =>
-      isF ? prev.filter((id) => id !== targetUid) : [...prev, targetUid]
-    );
+    if (!targetUid || targetUid === profile.uid) return;
+    if (pendingFollowUidsRef.current.has(targetUid)) return;
+    pendingFollowUidsRef.current.add(targetUid);
     try {
-      await toggleFollowUser(profile, target, isF);
-    } catch {
-      getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
+      let target = users.find((u) => u.uid === targetUid) || null;
+      if (!target) {
+        target = await getUserPublic(targetUid).catch(() => null);
+        if (!target) return;
+        setUsers((prev) => (prev.some((u) => u.uid === target!.uid) ? prev : [...prev, target!]));
+      }
+      const isF = followingIds.includes(targetUid);
+      const delta = isF ? -1 : 1;
+      setFollowingIds((prev) =>
+        isF ? prev.filter((id) => id !== targetUid) : [...prev, targetUid]
+      );
+      setUsers((prev) =>
+        prev.map((u) =>
+          u.uid === targetUid
+            ? { ...u, followersCount: Math.max(0, (u.followersCount || 0) + delta) }
+            : u
+        )
+      );
+      try {
+        await toggleFollowUser(profile, target, isF);
+      } catch {
+        getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
+        setUsers((prev) =>
+          prev.map((u) =>
+            u.uid === targetUid
+              ? { ...u, followersCount: Math.max(0, (u.followersCount || 0) - delta) }
+              : u
+          )
+        );
+      }
+    } finally {
+      pendingFollowUidsRef.current.delete(targetUid);
     }
   };
 
@@ -423,10 +452,12 @@ const VybeShell: React.FC = () => {
           {route === 'feed' && (
             <HomeFeedView
               posts={posts}
+              users={users}
               ads={ads}
               followingIds={followingIds}
               savedPostIds={savedPostIds}
               blockedUserIds={blockedUserIds}
+              isAdmin={isAdmin}
               onToggleFollow={handleToggleFollow}
               onToggleSave={handleToggleSave}
               onOpenProfile={openProfile}
@@ -453,6 +484,7 @@ const VybeShell: React.FC = () => {
               users={users}
               communities={communities}
               followingIds={followingIds}
+              blockedUserIds={blockedUserIds}
               onToggleFollow={handleToggleFollow}
               onOpenProfile={openProfile}
               onOpenCommunity={(c) => {
@@ -469,6 +501,7 @@ const VybeShell: React.FC = () => {
           {route === 'short_videos' && (
             <ShortVideosView
               posts={posts}
+              isAdmin={isAdmin}
               onOpenProfile={openProfile}
               onOpenCreateVideo={() => {
                 setEditingPost(null);
@@ -538,6 +571,7 @@ const VybeShell: React.FC = () => {
               followingIds={followingIds}
               savedPostIds={savedPostIds}
               blockedUserIds={blockedUserIds}
+              isAdmin={isAdmin}
               onToggleFollow={handleToggleFollow}
               onToggleSave={handleToggleSave}
               onEditProfile={() => setRoute('edit_profile')}
