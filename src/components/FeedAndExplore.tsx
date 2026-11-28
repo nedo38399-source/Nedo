@@ -11,6 +11,7 @@ import {
   recordPostImpression,
   unmarkPostNotInterested,
 } from '../services/feedAlgorithm';
+import { recordAdClick, recordAdImpression } from '../services/vybeData';
 import type {
   Advertisement,
   Community,
@@ -171,6 +172,14 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
   };
 
   const activeAd = ads.find((a) => a.status === 'active');
+  const trackedAdIdsRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (activeAd && !trackedAdIdsRef.current.has(activeAd.id)) {
+      trackedAdIdsRef.current.add(activeAd.id);
+      recordAdImpression(activeAd.id);
+    }
+  }, [activeAd?.id]);
 
   return (
     <div className="space-y-5">
@@ -262,6 +271,7 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
               href={sanitizeExternalUrl(activeAd.targetUrl)}
               target="_blank"
               rel="noopener noreferrer"
+              onClick={() => recordAdClick(activeAd.id)}
               className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
             >
               <span>{activeAd.ctaLabel || 'Learn More'}</span>

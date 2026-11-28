@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   deleteUser,
@@ -16,20 +16,29 @@ import {
   doc,
   getDoc,
   onSnapshot,
+  runTransaction,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
 import {
   appleProvider,
   auth,
-  BOOTSTRAP_ADMIN_EMAIL,
+  CONFIGURED_SUPER_ADMIN_UID,
   db,
   googleProvider,
   handleFirestoreError,
   OperationType,
   testFirestoreConnection,
 } from '../lib/firebase';
-import type { UserPrivate, UserPublic } from '../types/vybe';
+import {
+  ALL_ADMIN_PERMISSIONS,
+  type AdminPermission,
+  type AdminRecord,
+  type AdminRole,
+  type SystemAuthority,
+  type UserPrivate,
+  type UserPublic,
+} from '../types/vybe';
 import { seedInitialContentIfEmpty } from '../services/vybeData';
 
 interface AuthContextValue {
@@ -37,6 +46,14 @@ interface AuthContextValue {
   profile: UserPublic | null;
   privateData: UserPrivate | null;
   isAdmin: boolean;
+  isSuperAdmin: boolean;
+  adminRole: AdminRole | null;
+  adminPermissions: AdminPermission[];
+  hasPermission: (perm: AdminPermission) => boolean;
+  systemAuthority: SystemAuthority | null;
+  authorityLoaded: boolean;
+  canClaimSuperAdmin: boolean;
+  claimSuperAdmin: () => Promise<void>;
   isAuthReady: boolean;
   authError: string | null;
   clearAuthError: () => void;
@@ -72,7 +89,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
+  const [systemAuthority, setSystemAuthority] = useState<SystemAuthority | null>(null);
+  const [authorityLoaded, setAuthorityLoaded] = useState(false);
+  const [adminRecord, setAdminRecord] = useState<AdminRecord | null>(null);
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
@@ -182,8 +201,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     let unsubPublic: (() => void) | null = null;
     let unsubPrivate: (() => void) | null = null;
+    let unsubAuthority: (() => void) | null = null;
+    let unsubAdmin: (() => void) | null = null;
 
-    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+    const cleanupSubs = () => {
       if (unsubPublic) {
         unsubPublic();
         unsubPublic = null;
@@ -192,12 +213,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         unsubPrivate();
         unsubPrivate = null;
       }
+      if (unsubAuthority) {
+        unsubAuthority();
+        unsubAuthority = null;
+      }
+      if (unsubAdmin) {
+        unsubAdmin();
+        unsubAdmin = null;
+      }
+    };
 
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      cleanupSubs();
       setFirebaseUser(user);
       if (!user) {
         setProfile(null);
         setPrivateData(null);
-        setIsAdmin(false);
+        setSystemAuthority(null);
+        setAuthorityLoaded(false);
+        setAdminRecord(null);
         setIsAuthReady(true);
         return;
       }
@@ -205,17 +239,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       try {
         await ensureUserDocuments(user);
 
-        // Check admin privilege
-        const isBootstrap =
-          user.email === BOOTSTRAP_ADMIN_EMAIL && user.emailVerified === true;
-        let hasAdminDoc = false;
-        try {
-          const adminSnap = await getDoc(doc(db, 'admins', user.uid));
-          hasAdminDoc = adminSnap.exists();
-        } catch {
-          hasAdminDoc = false;
-        }
-        setIsAdmin(isBootstrap || hasAdminDoc);
+        unsubAuthority = onSnapshot(
+          doc(db, 'system', 'authority'),
+          (snap) => {
+            setSystemAuthority(snap.exists() ? (snap.data() as SystemAuthority) : null);
+            setAuthorityLoaded(true);
+          },
+          () => {
+            setSystemAuthority(null);
+            setAuthorityLoaded(true);
+          }
+        );
+
+        unsubAdmin = onSnapshot(
+          doc(db, 'admins', user.uid),
+          (snap) => {
+            setAdminRecord(snap.exists() ? ({ uid: snap.id, ...snap.data() } as AdminRecord) : null);
+          },
+          () => {
+            setAdminRecord(null);
+          }
+        );
 
         unsubPublic = onSnapshot(
           doc(db, 'users', user.uid),
@@ -246,10 +290,102 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       unsubAuth();
-      if (unsubPublic) unsubPublic();
-      if (unsubPrivate) unsubPrivate();
+      cleanupSubs();
     };
   }, []);
+
+  const isSuperAdmin = useMemo(() => {
+    if (!firebaseUser) return false;
+    return (
+      systemAuthority?.superAdminUid === firebaseUser.uid ||
+      adminRecord?.role === 'super_admin'
+    );
+  }, [firebaseUser, systemAuthority, adminRecord]);
+
+  const adminRole: AdminRole | null = useMemo(() => {
+    if (isSuperAdmin) return 'super_admin';
+    return adminRecord?.role || null;
+  }, [isSuperAdmin, adminRecord]);
+
+  const adminPermissions: AdminPermission[] = useMemo(() => {
+    if (isSuperAdmin) return ALL_ADMIN_PERMISSIONS;
+    return adminRecord?.permissions || [];
+  }, [isSuperAdmin, adminRecord]);
+
+  const isAdmin = isSuperAdmin || adminRole !== null;
+
+  const hasPermission = useCallback(
+    (perm: AdminPermission) => {
+      if (isSuperAdmin) return true;
+      return adminPermissions.includes(perm);
+    },
+    [isSuperAdmin, adminPermissions]
+  );
+
+  const canClaimSuperAdmin = useMemo(() => {
+    if (!firebaseUser || !authorityLoaded || systemAuthority !== null) return false;
+    if (!firebaseUser.emailVerified) return false;
+    if (CONFIGURED_SUPER_ADMIN_UID && CONFIGURED_SUPER_ADMIN_UID !== firebaseUser.uid) {
+      return false;
+    }
+    return true;
+  }, [firebaseUser, authorityLoaded, systemAuthority]);
+
+  const claimSuperAdmin = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) throw new Error('Authentication required.');
+    await user.reload();
+    if (!user.emailVerified) {
+      throw new Error('Please verify your email address before claiming Super Admin authority.');
+    }
+    if (CONFIGURED_SUPER_ADMIN_UID && CONFIGURED_SUPER_ADMIN_UID !== user.uid) {
+      throw new Error('Your account UID does not match VITE_SUPER_ADMIN_UID.');
+    }
+
+    const authorityRef = doc(db, 'system', 'authority');
+    const adminRef = doc(db, 'admins', user.uid);
+    const setupMethod: SystemAuthority['setupMethod'] = CONFIGURED_SUPER_ADMIN_UID
+      ? 'env_configured'
+      : 'initial_claim';
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const authSnap = await tx.get(authorityRef);
+        if (authSnap.exists()) {
+          throw new Error('Super Admin authority has already been claimed.');
+        }
+        tx.set(authorityRef, {
+          superAdminUid: user.uid,
+          setupMethod,
+          claimedAt: serverTimestamp(),
+        });
+        tx.set(adminRef, {
+          uid: user.uid,
+          role: 'super_admin',
+          permissions: ALL_ADMIN_PERMISSIONS,
+          grantedBy: user.uid,
+          displayName: (profile?.displayName || user.displayName || 'Super Admin').slice(0, 60),
+          username: (profile?.username || 'super_admin').slice(0, 30),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      const auditRef = doc(db, 'audit_logs', `log_${Date.now()}_claim`);
+      await setDoc(auditRef, {
+        actorId: user.uid,
+        actorName: (profile?.displayName || user.displayName || 'Super Admin').slice(0, 60),
+        actorRole: 'super_admin',
+        action: 'claim_super_admin',
+        targetType: 'role',
+        targetId: user.uid,
+        summary: `Initialized Super Admin authority via ${setupMethod}`,
+        createdAt: serverTimestamp(),
+      }).catch(() => {});
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, 'system/authority');
+    }
+  }, [profile]);
 
   const mapAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -380,6 +516,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         profile,
         privateData,
         isAdmin,
+        isSuperAdmin,
+        adminRole,
+        adminPermissions,
+        hasPermission,
+        systemAuthority,
+        authorityLoaded,
+        canClaimSuperAdmin,
+        claimSuperAdmin,
         isAuthReady,
         authError,
         clearAuthError: () => setAuthError(null),

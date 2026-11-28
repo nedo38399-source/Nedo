@@ -13,7 +13,8 @@ import {
   type FeedTelemetryState,
 } from '../src/services/feedAlgorithm';
 import { translations } from '../src/i18n/translations';
-import type { Post } from '../src/types/vybe';
+import { filterNotificationsByPrefs } from '../src/services/vybeData';
+import type { NotificationItem, Post } from '../src/types/vybe';
 
 function makePost(overrides: Partial<Post> & { id: string }): Post {
   const now = Date.now();
@@ -283,4 +284,53 @@ const nowMs = Date.now();
   }
 }
 
-console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, and UI/data structural checks passed.');
+// ---------------------------------------------------------------------------
+// 7. Super Admin Security, RBAC, Audit Logs & Smart Notifications
+// ---------------------------------------------------------------------------
+{
+  const firebaseSrc = fs.readFileSync(path.resolve('src/lib/firebase.ts'), 'utf8');
+  assert.equal(
+    firebaseSrc.includes('BOOTSTRAP_ADMIN_EMAIL'),
+    false,
+    'firebase.ts must NOT hardcode BOOTSTRAP_ADMIN_EMAIL'
+  );
+  assert.ok(
+    firebaseSrc.includes('VITE_SUPER_ADMIN_UID'),
+    'firebase.ts should support configurable VITE_SUPER_ADMIN_UID'
+  );
+
+  const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.equal(
+    rulesSrc.includes('isBootstrapAdmin'),
+    false,
+    'firestore.rules must NOT contain hardcoded email auto-promotion'
+  );
+  assert.ok(rulesSrc.includes('function isSuperAdmin()'), 'firestore.rules must define isSuperAdmin()');
+  assert.ok(rulesSrc.includes('function hasPermission(perm)'), 'firestore.rules must define hasPermission(perm)');
+  assert.ok(rulesSrc.includes('match /system/{docId}'), 'firestore.rules must protect /system/authority');
+  assert.ok(rulesSrc.includes('match /audit_logs/{logId}'), 'firestore.rules must include immutable audit_logs');
+  assert.ok(rulesSrc.includes('match /verification_requests/{requestId}'), 'firestore.rules must include verification_requests');
+  assert.ok(rulesSrc.includes('match /appeals/{appealId}'), 'firestore.rules must include appeals');
+
+  const sampleNotifs: NotificationItem[] = [
+    { id: 'n1', recipientId: 'u1', actorId: 'u2', type: 'like', message: 'Liked', read: false, createdAt: nowMs },
+    { id: 'n2', recipientId: 'u1', actorId: 'u2', type: 'follow', message: 'Followed', read: false, createdAt: nowMs },
+    { id: 'n3', recipientId: 'u1', actorId: 'admin', type: 'verification', message: 'Verified', read: false, createdAt: nowMs },
+    { id: 'n4', recipientId: 'u1', actorId: 'admin', type: 'appeal', message: 'Appeal', read: false, createdAt: nowMs },
+  ];
+  const filteredNotifs = filterNotificationsByPrefs(sampleNotifs, {
+    follows: true,
+    likes: false,
+    comments: true,
+    mentions: true,
+    messages: true,
+    community: true,
+  });
+  assert.deepEqual(
+    filteredNotifs.map((n) => n.id),
+    ['n2', 'n3', 'n4'],
+    'Smart notification filter must hide muted like notifications while keeping critical verification/appeal alerts'
+  );
+}
+
+console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, RBAC security, and UI/data structural checks passed.');

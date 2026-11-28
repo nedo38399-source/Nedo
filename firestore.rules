@@ -8,7 +8,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Global Primitives
+    // Global Primitives & RBAC Helpers
     // -------------------------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
@@ -30,16 +30,30 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isBootstrapAdmin() {
+    function isSuperAdmin() {
       return isSignedIn() &&
-        request.auth.token.email == 'nedo38399@gmail.com' &&
-        request.auth.token.email_verified == true;
+        exists(/databases/$(database)/documents/system/authority) &&
+        get(/databases/$(database)/documents/system/authority).data.superAdminUid == request.auth.uid;
+    }
+
+    function isAdminRecordExists() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
     }
 
     function isAdmin() {
-      return isSignedIn() && (
-        isBootstrapAdmin() ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      return isSuperAdmin() || isAdminRecordExists();
+    }
+
+    function hasPermission(perm) {
+      return isSuperAdmin() || (
+        isAdminRecordExists() && (
+          get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'super_admin' ||
+          (
+            get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions is list &&
+            perm in get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.permissions
+          )
+        )
       );
     }
 
@@ -53,6 +67,71 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Validation Blueprints
     // -------------------------------------------------------------------------
+    function isValidSystemAuthority(data) {
+      return data.keys().hasAll(['superAdminUid', 'setupMethod', 'claimedAt']) &&
+        data.keys().hasOnly(['superAdminUid', 'setupMethod', 'claimedAt']) &&
+        isValidId(data.superAdminUid) &&
+        data.setupMethod in ['initial_claim', 'env_configured'] &&
+        data.claimedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'role', 'permissions', 'grantedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'role', 'permissions', 'grantedBy', 'displayName', 'username', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.role in ['super_admin', 'admin', 'moderator'] &&
+        data.permissions is list && data.permissions.size() <= 16 &&
+        isValidId(data.grantedBy) &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 60)) &&
+        (!('username' in data) || (data.username is string && data.username.size() <= 30)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['actorId', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        data.keys().hasOnly(['actorId', 'actorName', 'actorRole', 'action', 'targetType', 'targetId', 'summary', 'createdAt']) &&
+        isValidId(data.actorId) &&
+        data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 60 &&
+        data.actorRole in ['super_admin', 'admin', 'moderator'] &&
+        data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+        data.targetType in ['user', 'post', 'comment', 'report', 'product', 'community', 'ad', 'settings', 'role', 'verification', 'appeal'] &&
+        isValidId(data.targetId) &&
+        data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 300 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidVerificationRequest(data) {
+      return data.keys().hasAll(['userId', 'displayName', 'username', 'category', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'displayName', 'username', 'category', 'reason', 'portfolioUrl', 'status', 'reviewerNote', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+        data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
+        data.category is string && data.category.size() >= 2 && data.category.size() <= 50 &&
+        data.reason is string && data.reason.size() >= 10 && data.reason.size() <= 600 &&
+        (!('portfolioUrl' in data) || (data.portfolioUrl is string && data.portfolioUrl.size() <= 300)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewerNote' in data) || (data.reviewerNote is string && data.reviewerNote.size() <= 300)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidContentAppeal(data) {
+      return data.keys().hasAll(['userId', 'targetType', 'targetId', 'reason', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['userId', 'targetType', 'targetId', 'reason', 'details', 'status', 'reviewerNote', 'reviewedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.userId) &&
+        data.targetType in ['account_suspension', 'post_removal', 'product_removal'] &&
+        isValidId(data.targetId) &&
+        data.reason is string && data.reason.size() >= 5 && data.reason.size() <= 120 &&
+        (!('details' in data) || (data.details is string && data.details.size() <= 800)) &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        (!('reviewerNote' in data) || (data.reviewerNote is string && data.reviewerNote.size() <= 300)) &&
+        (!('reviewedBy' in data) || (data.reviewedBy is string && data.reviewedBy.size() <= 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidUserPublic(data) {
       return data.keys().hasAll([
           'uid', 'username', 'displayName', 'followersCount',
@@ -62,8 +141,8 @@ service cloud.firestore {
         data.keys().hasOnly([
           'uid', 'username', 'displayName', 'photoURL', 'coverURL',
           'bio', 'country', 'interests', 'followersCount', 'followingCount',
-          'postsCount', 'isVerified', 'isSuspended', 'isPrivateAccount',
-          'createdAt', 'updatedAt'
+          'postsCount', 'isVerified', 'isSuspended', 'suspensionReason',
+          'isPrivateAccount', 'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.uid) &&
         data.username is string && data.username.size() >= 3 && data.username.size() <= 30 &&
@@ -79,6 +158,7 @@ service cloud.firestore {
         data.postsCount is int && data.postsCount >= 0 &&
         data.isVerified is bool &&
         data.isSuspended is bool &&
+        (!('suspensionReason' in data) || (data.suspensionReason is string && data.suspensionReason.size() <= 300)) &&
         (!('isPrivateAccount' in data) || data.isPrivateAccount is bool) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -225,7 +305,7 @@ service cloud.firestore {
         isValidId(data.actorId) &&
         (!('actorName' in data) || (data.actorName is string && data.actorName.size() <= 60)) &&
         (!('actorPhoto' in data) || (data.actorPhoto is string && data.actorPhoto.size() <= 200000)) &&
-        data.type in ['follow', 'like', 'comment', 'mention', 'message', 'community'] &&
+        data.type in ['follow', 'like', 'comment', 'mention', 'message', 'community', 'verification', 'appeal', 'system'] &&
         (!('targetId' in data) || (data.targetId is string && data.targetId.size() <= 128)) &&
         data.message is string && data.message.size() <= 240 &&
         data.read is bool &&
@@ -287,7 +367,7 @@ service cloud.firestore {
 
     function isValidAdvertisement(data) {
       return data.keys().hasAll(['sponsorName', 'title', 'body', 'status', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['sponsorName', 'title', 'body', 'imageUrl', 'ctaLabel', 'targetUrl', 'budget', 'impressions', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['sponsorName', 'title', 'body', 'imageUrl', 'ctaLabel', 'targetUrl', 'budget', 'impressions', 'clicks', 'status', 'createdAt', 'updatedAt']) &&
         data.sponsorName is string && data.sponsorName.size() >= 2 && data.sponsorName.size() <= 80 &&
         data.title is string && data.title.size() >= 2 && data.title.size() <= 120 &&
         data.body is string && data.body.size() >= 5 && data.body.size() <= 500 &&
@@ -296,6 +376,7 @@ service cloud.firestore {
         (!('targetUrl' in data) || (data.targetUrl is string && data.targetUrl.size() <= 300)) &&
         (!('budget' in data) || ((data.budget is int || data.budget is float) && data.budget >= 0)) &&
         (!('impressions' in data) || (data.impressions is int && data.impressions >= 0)) &&
+        (!('clicks' in data) || (data.clicks is int && data.clicks >= 0)) &&
         data.status in ['draft', 'active', 'paused'] &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
@@ -313,21 +394,118 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Collection Rules
+    // System Authority & RBAC Collections
     // -------------------------------------------------------------------------
+    match /system/{docId} {
+      allow get: if isValidId(docId) && isSignedIn();
+      allow list: if false;
+      allow create: if isValidId(docId) &&
+        docId == 'authority' &&
+        isSignedIn() &&
+        request.auth.token.email_verified == true &&
+        !exists(/databases/$(database)/documents/system/authority) &&
+        isValidSystemAuthority(incoming()) &&
+        incoming().superAdminUid == request.auth.uid &&
+        incoming().claimedAt == request.time;
+      allow update, delete: if false;
+    }
 
     match /admins/{adminId} {
       allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
-      allow list: if isBootstrapAdmin();
-      allow create, update, delete: if isAdmin();
+      allow list: if isAdminRecordExists();
+      allow create: if isValidId(adminId) && isValidAdminRecord(incoming()) &&
+        incoming().uid == adminId &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time && (
+          (isOwner(adminId) &&
+            request.auth.token.email_verified == true &&
+            incoming().role == 'super_admin' &&
+            incoming().grantedBy == request.auth.uid &&
+            existsAfter(/databases/$(database)/documents/system/authority) &&
+            getAfter(/databases/$(database)/documents/system/authority).data.superAdminUid == request.auth.uid) ||
+          (isSuperAdmin() &&
+            adminId != request.auth.uid &&
+            incoming().role in ['admin', 'moderator'] &&
+            incoming().grantedBy == request.auth.uid)
+        );
+      allow update: if isValidId(adminId) &&
+        isSuperAdmin() &&
+        adminId != request.auth.uid &&
+        isValidAdminRecord(incoming()) &&
+        incoming().uid == existing().uid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().role in ['admin', 'moderator'] &&
+        incoming().grantedBy == request.auth.uid;
+      allow delete: if isValidId(adminId) && isSuperAdmin() && adminId != request.auth.uid;
     }
 
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && hasPermission('view_audit_logs');
+      allow list: if isAdminRecordExists();
+      allow create: if isValidId(logId) &&
+        isAdmin() &&
+        isValidAuditLog(incoming()) &&
+        incoming().actorId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /verification_requests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid || hasPermission('review_verifications')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdminRecordExists()
+      );
+      allow create: if isValidId(requestId) && isNotSuspended() &&
+        isValidVerificationRequest(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) && hasPermission('review_verifications') &&
+        isValidVerificationRequest(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNote', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(requestId) && isSuperAdmin();
+    }
+
+    match /appeals/{appealId} {
+      allow get: if isValidId(appealId) && isSignedIn() && (
+        resource.data.userId == request.auth.uid || hasPermission('review_appeals')
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isAdminRecordExists()
+      );
+      allow create: if isValidId(appealId) && isSignedIn() &&
+        isValidContentAppeal(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(appealId) && hasPermission('review_appeals') &&
+        isValidContentAppeal(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNote', 'reviewedBy', 'updatedAt']);
+      allow delete: if isValidId(appealId) && isSuperAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Social Collections
+    // -------------------------------------------------------------------------
     match /users/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn() && (
         resource.data.isSuspended == false ||
         resource.data.uid == request.auth.uid ||
-        isBootstrapAdmin()
+        isAdminRecordExists()
       );
       allow create: if isValidId(userId) && isOwner(userId) &&
         isValidUserPublic(incoming()) &&
@@ -343,7 +521,15 @@ service cloud.firestore {
         incoming().uid == existing().uid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          isSuperAdmin() ||
+          (hasPermission('manage_users') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isVerified', 'isSuspended', 'suspensionReason', 'updatedAt'
+            ])) ||
+          (hasPermission('review_verifications') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isVerified', 'updatedAt'])) ||
+          (hasPermission('review_appeals') &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isSuspended', 'suspensionReason', 'updatedAt'])) ||
           (isOwner(userId) &&
             incoming().isVerified == existing().isVerified &&
             incoming().isSuspended == existing().isSuspended &&
@@ -360,11 +546,11 @@ service cloud.firestore {
             incoming().followingCount <= existing().followingCount + 1 &&
             incoming().postsCount <= existing().postsCount + 1)
         );
-      allow delete: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow delete: if isValidId(userId) && (isOwner(userId) || isSuperAdmin());
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
-        allow list: if isOwner(userId) || isBootstrapAdmin();
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isSuperAdmin());
+        allow list: if isOwner(userId) || isAdminRecordExists();
         allow create: if isValidId(userId) && isValidId(docId) && isOwner(userId) &&
           isValidUserPrivate(incoming()) &&
           incoming().uid == request.auth.uid &&
@@ -373,7 +559,7 @@ service cloud.firestore {
         allow update: if isValidId(userId) && isValidId(docId) && isValidUserPrivate(incoming()) &&
           incoming().uid == existing().uid &&
           incoming().updatedAt == request.time && (
-            isAdmin() ||
+            isSuperAdmin() ||
             (isOwner(userId) &&
               incoming().subscriptionTier == existing().subscriptionTier &&
               incoming().diff(existing()).affectedKeys().hasOnly([
@@ -381,31 +567,31 @@ service cloud.firestore {
                 'theme', 'notificationPrefs', 'privacySettings', 'updatedAt'
               ]))
           );
-        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isSuperAdmin());
       }
     }
 
     match /posts/{postId} {
       allow get: if isValidId(postId) && (
         resource.data.privacy == 'public' ||
-        (isSignedIn() && (resource.data.authorId == request.auth.uid || resource.data.privacy == 'followers' || isAdmin()))
+        (isSignedIn() && (resource.data.authorId == request.auth.uid || resource.data.privacy == 'followers' || hasPermission('manage_content')))
       );
       allow list: if resource.data.privacy == 'public' ||
-        (isSignedIn() && (resource.data.authorId == request.auth.uid || isBootstrapAdmin()));
+        (isSignedIn() && (resource.data.authorId == request.auth.uid || isAdminRecordExists()));
       allow create: if isValidId(postId) && isNotSuspended() &&
         isValidPost(incoming()) &&
         incoming().authorId == request.auth.uid &&
         incoming().likesCount == 0 &&
         incoming().commentsCount == 0 &&
         incoming().sharesCount == 0 &&
-        (!('isSponsored' in incoming()) || incoming().isSponsored == false || isAdmin()) &&
+        (!('isSponsored' in incoming()) || incoming().isSponsored == false || hasPermission('manage_ads')) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
       allow update: if isValidId(postId) && isNotSuspended() && isValidPost(incoming()) &&
         incoming().authorId == existing().authorId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          hasPermission('manage_content') ||
           (existing().authorId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'content', 'mediaUrls', 'hashtags', 'mentions', 'privacy', 'updatedAt'
@@ -416,7 +602,11 @@ service cloud.firestore {
             incoming().commentsCount >= existing().commentsCount - 1 && incoming().commentsCount <= existing().commentsCount + 1 &&
             incoming().sharesCount >= existing().sharesCount && incoming().sharesCount <= existing().sharesCount + 1)
         );
-      allow delete: if isValidId(postId) && (isAdmin() || (isSignedIn() && existing().authorId == request.auth.uid));
+      allow delete: if isValidId(postId) && (
+        hasPermission('manage_content') ||
+        hasPermission('moderate_reports') ||
+        (isSignedIn() && existing().authorId == request.auth.uid)
+      );
 
       match /likes/{userId} {
         allow get: if isValidId(postId) && isValidId(userId) && isSignedIn();
@@ -427,7 +617,7 @@ service cloud.firestore {
           isValidPostLike(incoming()) &&
           incoming().userId == request.auth.uid &&
           incoming().createdAt == request.time;
-        allow delete: if isValidId(postId) && isValidId(userId) && (isOwner(userId) || isAdmin());
+        allow delete: if isValidId(postId) && isValidId(userId) && (isOwner(userId) || hasPermission('manage_content'));
       }
 
       match /comments/{commentId} {
@@ -438,8 +628,11 @@ service cloud.firestore {
           isValidComment(incoming()) &&
           incoming().authorId == request.auth.uid &&
           incoming().createdAt == request.time;
-        allow delete: if isValidId(postId) && isValidId(commentId) &&
-          (isAdmin() || (isSignedIn() && existing().authorId == request.auth.uid));
+        allow delete: if isValidId(postId) && isValidId(commentId) && (
+          hasPermission('manage_content') ||
+          hasPermission('moderate_reports') ||
+          (isSignedIn() && existing().authorId == request.auth.uid)
+        );
       }
     }
 
@@ -452,7 +645,7 @@ service cloud.firestore {
         isValidFollow(incoming()) &&
         incoming().followerId == request.auth.uid &&
         incoming().createdAt == request.time;
-      allow delete: if isValidId(followId) && (isAdmin() || (isSignedIn() && existing().followerId == request.auth.uid));
+      allow delete: if isValidId(followId) && (isSuperAdmin() || (isSignedIn() && existing().followerId == request.auth.uid));
     }
 
     match /communities/{communityId} {
@@ -468,7 +661,7 @@ service cloud.firestore {
         incoming().creatorId == existing().creatorId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          hasPermission('manage_content') ||
           (existing().creatorId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'category', 'coverUrl', 'isPrivate', 'updatedAt'
@@ -478,7 +671,7 @@ service cloud.firestore {
             incoming().membersCount >= existing().membersCount - 1 &&
             incoming().membersCount <= existing().membersCount + 1)
         );
-      allow delete: if isValidId(communityId) && (isAdmin() || (isSignedIn() && existing().creatorId == request.auth.uid));
+      allow delete: if isValidId(communityId) && (hasPermission('manage_content') || (isSignedIn() && existing().creatorId == request.auth.uid));
 
       match /members/{userId} {
         allow get: if isValidId(communityId) && isValidId(userId) && isSignedIn();
@@ -494,13 +687,13 @@ service cloud.firestore {
         allow update: if isValidId(communityId) && isValidId(userId) && isValidCommunityMember(incoming()) &&
           incoming().userId == existing().userId &&
           incoming().joinedAt == existing().joinedAt && (
-            isAdmin() ||
+            hasPermission('manage_content') ||
             (get(/databases/$(database)/documents/communities/$(communityId)).data.creatorId == request.auth.uid &&
               incoming().diff(existing()).affectedKeys().hasOnly(['role']))
           );
         allow delete: if isValidId(communityId) && isValidId(userId) && (
           isOwner(userId) ||
-          isAdmin() ||
+          hasPermission('manage_content') ||
           get(/databases/$(database)/documents/communities/$(communityId)).data.creatorId == request.auth.uid
         );
       }
@@ -508,10 +701,10 @@ service cloud.firestore {
 
     match /conversations/{conversationId} {
       allow get: if isValidId(conversationId) && isSignedIn() && (
-        request.auth.uid in resource.data.participantIds || isAdmin()
+        request.auth.uid in resource.data.participantIds || isSuperAdmin()
       );
       allow list: if isSignedIn() && (
-        request.auth.uid in resource.data.participantIds || isBootstrapAdmin()
+        request.auth.uid in resource.data.participantIds || isAdminRecordExists()
       );
       allow create: if isValidId(conversationId) && isNotSuspended() &&
         isValidConversation(incoming()) &&
@@ -526,14 +719,14 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'lastMessage', 'lastSenderId', 'lastMessageAt', 'unreadBy', 'participantSummary'
         ]);
-      allow delete: if isValidId(conversationId) && isAdmin();
+      allow delete: if isValidId(conversationId) && isSuperAdmin();
 
       match /messages/{messageId} {
         allow get: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && (
-          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isAdmin()
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isSuperAdmin()
         );
         allow list: if isSignedIn() && (
-          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isBootstrapAdmin()
+          request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isAdminRecordExists()
         );
         allow create: if isValidId(conversationId) && isValidId(messageId) && isNotSuspended() &&
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds &&
@@ -546,18 +739,18 @@ service cloud.firestore {
           incoming().senderId == existing().senderId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['read']);
-        allow delete: if isValidId(conversationId) && isValidId(messageId) && isAdmin();
+        allow delete: if isValidId(conversationId) && isValidId(messageId) && isSuperAdmin();
       }
     }
 
     match /notifications/{notificationId} {
       allow get: if isValidId(notificationId) && isSignedIn() && (
-        resource.data.recipientId == request.auth.uid || isAdmin()
+        resource.data.recipientId == request.auth.uid || isSuperAdmin()
       );
       allow list: if isSignedIn() && (
-        resource.data.recipientId == request.auth.uid || isBootstrapAdmin()
+        resource.data.recipientId == request.auth.uid || isAdminRecordExists()
       );
-      allow create: if isValidId(notificationId) && isNotSuspended() &&
+      allow create: if isValidId(notificationId) && (isNotSuspended() || isAdmin()) &&
         isValidNotification(incoming()) &&
         incoming().actorId == request.auth.uid &&
         incoming().read == false &&
@@ -570,13 +763,13 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly(['read']);
       allow delete: if isValidId(notificationId) && isSignedIn() && (
-        resource.data.recipientId == request.auth.uid || isAdmin()
+        resource.data.recipientId == request.auth.uid || isSuperAdmin()
       );
     }
 
     match /marketplace_products/{productId} {
-      allow get: if isValidId(productId) && (resource.data.status == 'active' || (isSignedIn() && (resource.data.sellerId == request.auth.uid || isAdmin())));
-      allow list: if resource.data.status == 'active' || (isSignedIn() && (resource.data.sellerId == request.auth.uid || isBootstrapAdmin()));
+      allow get: if isValidId(productId) && (resource.data.status == 'active' || (isSignedIn() && (resource.data.sellerId == request.auth.uid || hasPermission('manage_content'))));
+      allow list: if resource.data.status == 'active' || (isSignedIn() && (resource.data.sellerId == request.auth.uid || isAdminRecordExists()));
       allow create: if isValidId(productId) && isNotSuspended() &&
         isValidMarketplaceProduct(incoming()) &&
         incoming().sellerId == request.auth.uid &&
@@ -587,65 +780,83 @@ service cloud.firestore {
         incoming().sellerId == existing().sellerId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time && (
-          isAdmin() ||
+          hasPermission('manage_content') ||
+          hasPermission('moderate_reports') ||
+          hasPermission('review_appeals') ||
           (existing().sellerId == request.auth.uid &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'price', 'category', 'condition', 'location', 'imageUrls', 'status', 'updatedAt'
             ]))
         );
-      allow delete: if isValidId(productId) && (isAdmin() || (isSignedIn() && existing().sellerId == request.auth.uid));
+      allow delete: if isValidId(productId) && (hasPermission('manage_content') || (isSignedIn() && existing().sellerId == request.auth.uid));
     }
 
     match /reports/{reportId} {
-      allow get: if isValidId(reportId) && (isAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
+      allow get: if isValidId(reportId) && (hasPermission('moderate_reports') || (isSignedIn() && resource.data.reporterId == request.auth.uid));
+      allow list: if isAdminRecordExists() || (isSignedIn() && resource.data.reporterId == request.auth.uid);
       allow create: if isValidId(reportId) && isNotSuspended() &&
         isValidReport(incoming()) &&
         incoming().reporterId == request.auth.uid &&
         incoming().status == 'pending' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(reportId) && isAdmin() &&
+      allow update: if isValidId(reportId) && hasPermission('moderate_reports') &&
         isValidReport(incoming()) &&
         incoming().reporterId == existing().reporterId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
         existing().status in ['pending', 'reviewed'] &&
         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'updatedAt']);
-      allow delete: if isValidId(reportId) && isAdmin();
+      allow delete: if isValidId(reportId) && isSuperAdmin();
     }
 
     match /subscriptions/{subscriptionId} {
-      allow get: if isValidId(subscriptionId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
-      allow list: if isBootstrapAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow get: if isValidId(subscriptionId) && (isSuperAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+      allow list: if isAdminRecordExists() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(subscriptionId) && isNotSuspended() &&
         isValidSubscription(incoming()) &&
         incoming().userId == request.auth.uid &&
         incoming().status == 'preview' &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(subscriptionId) && isAdmin() &&
+      allow update: if isValidId(subscriptionId) && isSuperAdmin() &&
         isValidSubscription(incoming()) &&
         incoming().userId == existing().userId &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time;
-      allow delete: if isValidId(subscriptionId) && isAdmin();
+      allow delete: if isValidId(subscriptionId) && isSuperAdmin();
     }
 
     match /advertisements/{adId} {
-      allow get: if isValidId(adId) && (resource.data.status == 'active' || isAdmin());
-      allow list: if resource.data.status == 'active' || isBootstrapAdmin();
-      allow create: if isValidId(adId) && isAdmin() && isValidAdvertisement(incoming());
-      allow update: if isValidId(adId) && isAdmin() && isValidAdvertisement(incoming());
-      allow delete: if isValidId(adId) && isAdmin();
+      allow get: if isValidId(adId) && (resource.data.status == 'active' || hasPermission('manage_ads'));
+      allow list: if resource.data.status == 'active' || isAdminRecordExists();
+      allow create: if isValidId(adId) && hasPermission('manage_ads') &&
+        isValidAdvertisement(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(adId) && isValidAdvertisement(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time && (
+          hasPermission('manage_ads') ||
+          (isNotSuspended() &&
+            existing().status == 'active' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['impressions', 'clicks', 'updatedAt']) &&
+            (!('impressions' in incoming()) ||
+              (incoming().impressions >= (existing().impressions is int ? existing().impressions : 0) &&
+               incoming().impressions <= (existing().impressions is int ? existing().impressions : 0) + 1)) &&
+            (!('clicks' in incoming()) ||
+              (incoming().clicks >= (existing().clicks is int ? existing().clicks : 0) &&
+               incoming().clicks <= (existing().clicks is int ? existing().clicks : 0) + 1)))
+        );
+      allow delete: if isValidId(adId) && hasPermission('manage_ads');
     }
 
     match /app_settings/{settingId} {
       allow get: if isValidId(settingId);
-      allow list: if isBootstrapAdmin();
-      allow create: if isValidId(settingId) && isAdmin() && isValidAppSetting(incoming());
-      allow update: if isValidId(settingId) && isAdmin() && isValidAppSetting(incoming());
-      allow delete: if isValidId(settingId) && isAdmin();
+      allow list: if isAdminRecordExists();
+      allow create: if isValidId(settingId) && hasPermission('manage_settings') && isValidAppSetting(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && hasPermission('manage_settings') && isValidAppSetting(incoming()) && incoming().updatedAt == request.time;
+      allow delete: if isValidId(settingId) && isSuperAdmin();
     }
   }
 }

@@ -28,6 +28,87 @@ export type ScreenRoute =
   | 'blocked_users'
   | 'admin_dashboard';
 
+export type AdminRole = 'super_admin' | 'admin' | 'moderator';
+
+export type AdminPermission =
+  | 'manage_users'
+  | 'moderate_reports'
+  | 'manage_content'
+  | 'manage_ads'
+  | 'manage_settings'
+  | 'review_verifications'
+  | 'review_appeals'
+  | 'view_audit_logs';
+
+export const ALL_ADMIN_PERMISSIONS: AdminPermission[] = [
+  'manage_users',
+  'moderate_reports',
+  'manage_content',
+  'manage_ads',
+  'manage_settings',
+  'review_verifications',
+  'review_appeals',
+  'view_audit_logs',
+];
+
+export interface AdminRecord {
+  uid: string;
+  role: AdminRole;
+  permissions: AdminPermission[];
+  grantedBy: string;
+  displayName?: string;
+  username?: string;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface SystemAuthority {
+  superAdminUid: string;
+  setupMethod: 'initial_claim' | 'env_configured';
+  claimedAt: any;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  actorId: string;
+  actorName: string;
+  actorRole: AdminRole;
+  action: string;
+  targetType: 'user' | 'post' | 'comment' | 'report' | 'product' | 'community' | 'ad' | 'settings' | 'role' | 'verification' | 'appeal';
+  targetId: string;
+  summary: string;
+  createdAt: any;
+}
+
+export interface VerificationRequest {
+  id: string;
+  userId: string;
+  displayName: string;
+  username: string;
+  category: string;
+  reason: string;
+  portfolioUrl?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewerNote?: string;
+  reviewedBy?: string;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface ContentAppeal {
+  id: string;
+  userId: string;
+  targetType: 'account_suspension' | 'post_removal' | 'product_removal';
+  targetId: string;
+  reason: string;
+  details?: string;
+  status: 'pending' | 'approved' | 'rejected';
+  reviewerNote?: string;
+  reviewedBy?: string;
+  createdAt: any;
+  updatedAt: any;
+}
+
 export interface NotificationPrefs {
   follows: boolean;
   likes: boolean;
@@ -60,6 +141,7 @@ export interface UserPublic {
   postsCount: number;
   isVerified: boolean;
   isSuspended: boolean;
+  suspensionReason?: string;
   isPrivateAccount?: boolean;
   createdAt: any;
   updatedAt: any;
@@ -169,7 +251,16 @@ export interface DirectMessage {
   createdAt: any;
 }
 
-export type NotificationType = 'follow' | 'like' | 'comment' | 'mention' | 'message' | 'community';
+export type NotificationType =
+  | 'follow'
+  | 'like'
+  | 'comment'
+  | 'mention'
+  | 'message'
+  | 'community'
+  | 'verification'
+  | 'appeal'
+  | 'system';
 
 export interface NotificationItem {
   id: string;
@@ -226,6 +317,7 @@ export interface Advertisement {
   targetUrl?: string;
   budget?: number;
   impressions?: number;
+  clicks?: number;
   status: 'draft' | 'active' | 'paused';
   createdAt: any;
   updatedAt: any;

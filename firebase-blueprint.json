@@ -1,5 +1,85 @@
 {
   "entities": {
+    "SystemAuthority": {
+      "title": "SystemAuthority",
+      "description": "Immutable root Super Admin authority claim record.",
+      "type": "object",
+      "properties": {
+        "superAdminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "setupMethod": { "type": "string", "enum": ["initial_claim", "env_configured"] },
+        "claimedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["superAdminUid", "setupMethod", "claimedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-enforced admin and moderator RBAC assignment.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["super_admin", "admin", "moderator"] },
+        "permissions": { "type": "array" },
+        "grantedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 60 },
+        "username": { "type": "string", "maxLength": 30 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "permissions", "grantedBy", "createdAt", "updatedAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only administrative action audit trail.",
+      "type": "object",
+      "properties": {
+        "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "actorRole": { "type": "string", "enum": ["super_admin", "admin", "moderator"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetType": { "type": "string", "enum": ["user", "post", "comment", "report", "product", "community", "ad", "settings", "role", "verification", "appeal"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorId", "actorName", "actorRole", "action", "targetType", "targetId", "summary", "createdAt"]
+    },
+    "VerificationRequest": {
+      "title": "VerificationRequest",
+      "description": "Account verification badge request submitted by a user.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "username": { "type": "string", "minLength": 3, "maxLength": 30 },
+        "category": { "type": "string", "minLength": 2, "maxLength": 50 },
+        "reason": { "type": "string", "minLength": 10, "maxLength": 600 },
+        "portfolioUrl": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "displayName", "username", "category", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "ContentAppeal": {
+      "title": "ContentAppeal",
+      "description": "Moderation appeal for suspended accounts or removed content.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["account_suspension", "post_removal", "product_removal"] },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "reason": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "details": { "type": "string", "maxLength": 800 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewerNote": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
     "UserPublic": {
       "title": "UserPublic",
       "description": "Public user profile information without PII.",
@@ -18,6 +98,7 @@
         "postsCount": { "type": "integer" },
         "isVerified": { "type": "boolean" },
         "isSuspended": { "type": "boolean" },
+        "suspensionReason": { "type": "string", "maxLength": 300 },
         "isPrivateAccount": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -171,7 +252,7 @@
         "actorId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "actorName": { "type": "string", "maxLength": 60 },
         "actorPhoto": { "type": "string", "maxLength": 200000 },
-        "type": { "type": "string", "enum": ["follow", "like", "comment", "mention", "message", "community"] },
+        "type": { "type": "string", "enum": ["follow", "like", "comment", "mention", "message", "community", "verification", "appeal", "system"] },
         "targetId": { "type": "string", "maxLength": 128 },
         "message": { "type": "string", "maxLength": 240 },
         "read": { "type": "boolean" },
@@ -247,6 +328,7 @@
         "targetUrl": { "type": "string", "maxLength": 300 },
         "budget": { "type": "number" },
         "impressions": { "type": "integer" },
+        "clicks": { "type": "integer" },
         "status": { "type": "string", "enum": ["draft", "active", "paused"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -269,6 +351,26 @@
     }
   },
   "firestore": {
+    "/system/{docId}": {
+      "schema": { "$ref": "#/entities/SystemAuthority" },
+      "description": "Immutable platform authority claim record."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Server-verified admin and moderator role assignments."
+    },
+    "/audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable append-only administrative audit logs."
+    },
+    "/verification_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/VerificationRequest" },
+      "description": "User-submitted account verification badge requests."
+    },
+    "/appeals/{appealId}": {
+      "schema": { "$ref": "#/entities/ContentAppeal" },
+      "description": "User-submitted suspension and content removal appeals."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserPublic" },
       "description": "Public user profile records."

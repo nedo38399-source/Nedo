@@ -83,4 +83,7 @@ export async function testFirestoreConnection(): Promise<boolean> {
   }
 }
 
-export const BOOTSTRAP_ADMIN_EMAIL = 'nedo38399@gmail.com';
+export const CONFIGURED_SUPER_ADMIN_UID = (
+  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPER_ADMIN_UID) ||
+  ''
+).trim();

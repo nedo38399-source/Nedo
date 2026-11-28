@@ -46,11 +46,11 @@ export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
   },
   {
     id: 'DD-03',
-    description: 'Spoofed Admin Email without email_verified == true',
-    collectionPath: '/reports',
-    operation: 'list',
+    description: 'Unauthorized Super Admin Authority Claim Without Verified Email or After Lock',
+    collectionPath: '/system/authority',
+    operation: 'create',
     expected: 'PERMISSION_DENIED',
-    auth: { uid: 'attacker_1', email: 'nedo38399@gmail.com', email_verified: false },
+    auth: { uid: 'attacker_1', email: 'attacker@example.com', email_verified: false },
   },
   {
     id: 'DD-04',
@@ -222,6 +222,24 @@ async function runLiveFirebaseChecks() {
       if (code === 'permission-denied') piiDenied = true;
     }
     assert.equal(piiDenied, true, 'Unauthenticated private PII read must be denied by firestore.rules');
+
+    // Unauthenticated RBAC / audit / verification / appeal reads MUST fail
+    for (const [col, docId] of [
+      ['system', 'authority'],
+      ['admins', 'probe_admin'],
+      ['audit_logs', 'probe_log'],
+      ['verification_requests', 'probe_vreq'],
+      ['appeals', 'probe_appeal'],
+    ] as const) {
+      let denied = false;
+      try {
+        await getDocFromServer(doc(db, col, docId));
+      } catch (err: unknown) {
+        const code = (err as { code?: string })?.code;
+        if (code === 'permission-denied') denied = true;
+      }
+      assert.equal(denied, true, `Unauthenticated read on /${col}/${docId} must be denied`);
+    }
 
     console.log(
       `PASS: Verified ${DIRTY_DOZEN_CASES.length} Dirty Dozen specs + live Firebase Auth (HTTP 200) + Firestore (${config.firestoreDatabaseId}) queries & permission-denied enforcement.`,

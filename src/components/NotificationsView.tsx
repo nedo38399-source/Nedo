@@ -1,7 +1,22 @@
-import React, { useState } from 'react';
-import { Bell, CheckCheck, Heart, MessageCircle, UserPlus, Users } from 'lucide-react';
+import React, { useMemo, useState } from 'react';
+import {
+  BadgeCheck,
+  Bell,
+  CheckCheck,
+  Heart,
+  MessageCircle,
+  Scale,
+  ShieldCheck,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
-import { markAllNotificationsRead, markNotificationRead } from '../services/vybeData';
+import {
+  filterNotificationsByPrefs,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '../services/vybeData';
 import type { NotificationItem, NotificationType } from '../types/vybe';
 import { formatRelativeTime } from '../utils/imageCompressor';
 import { UserAvatar } from './MediaImage';
@@ -15,13 +30,19 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
   onOpenProfile,
 }) => {
+  const { privateData } = useAuth();
   const { t, language } = useLanguage();
   const [filter, setFilter] = useState<'all' | NotificationType>('all');
 
+  const smartNotifications = useMemo(
+    () => filterNotificationsByPrefs(notifications, privateData?.notificationPrefs),
+    [notifications, privateData?.notificationPrefs]
+  );
+
   const filtered =
     filter === 'all'
-      ? notifications
-      : notifications.filter((n) => n.type === filter);
+      ? smartNotifications
+      : smartNotifications.filter((n) => n.type === filter);
 
   const iconForType = (type: NotificationType) => {
     switch (type) {
@@ -34,6 +55,12 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         return <MessageCircle className="w-4 h-4 text-violet-600" />;
       case 'community':
         return <Users className="w-4 h-4 text-cyan-600" />;
+      case 'verification':
+        return <BadgeCheck className="w-4 h-4 text-blue-600" />;
+      case 'appeal':
+        return <Scale className="w-4 h-4 text-amber-600" />;
+      case 'system':
+        return <ShieldCheck className="w-4 h-4 text-emerald-600" />;
       default:
         return <Bell className="w-4 h-4 text-slate-500" />;
     }
@@ -47,7 +74,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </h1>
         <button
           type="button"
-          onClick={() => markAllNotificationsRead(notifications)}
+          onClick={() => markAllNotificationsRead(smartNotifications)}
           className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 min-h-[40px]"
         >
           <CheckCheck className="w-4 h-4 text-violet-600 dark:text-cyan-400" />
@@ -56,7 +83,7 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
       </div>
 
       <div className="flex gap-1.5 overflow-x-auto pb-1">
-        {(['all', 'follow', 'like', 'comment', 'message'] as const).map((cat) => (
+        {(['all', 'follow', 'like', 'comment', 'message', 'verification', 'appeal'] as const).map((cat) => (
           <button
             key={cat}
             type="button"

@@ -18,15 +18,21 @@ import {
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../lib/firebase';
 import type {
+  AdminPermission,
+  AdminRecord,
+  AdminRole,
   Advertisement,
   AppSettings,
+  AuditLogEntry,
   Community,
   CommunityMember,
+  ContentAppeal,
   Conversation,
   DirectMessage,
   FollowRecord,
   MarketplaceProduct,
   NotificationItem,
+  NotificationPrefs,
   NotificationType,
   Post,
   PostComment,
@@ -35,6 +41,7 @@ import type {
   ReportItem,
   UserPrivate,
   UserPublic,
+  VerificationRequest,
 } from '../types/vybe';
 import { extractHashtags, extractMentions } from '../utils/imageCompressor';
 
@@ -1068,6 +1075,277 @@ export async function listActiveAds(): Promise<Advertisement[]> {
   }
 }
 
+export async function recordAdImpression(adId: string): Promise<void> {
+  const path = `advertisements/${adId}`;
+  try {
+    await updateDoc(doc(db, 'advertisements', adId), {
+      impressions: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal telemetry failure
+  }
+}
+
+export async function recordAdClick(adId: string): Promise<void> {
+  const path = `advertisements/${adId}`;
+  try {
+    await updateDoc(doc(db, 'advertisements', adId), {
+      clicks: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Non-fatal telemetry failure
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Smart Notification Filtering
+// ---------------------------------------------------------------------------
+export function filterNotificationsByPrefs(
+  items: NotificationItem[],
+  prefs?: NotificationPrefs
+): NotificationItem[] {
+  if (!prefs) return items;
+  return items.filter((item) => {
+    switch (item.type) {
+      case 'follow':
+        return prefs.follows;
+      case 'like':
+        return prefs.likes;
+      case 'comment':
+        return prefs.comments;
+      case 'mention':
+        return prefs.mentions;
+      case 'message':
+        return prefs.messages;
+      case 'community':
+        return prefs.community;
+      case 'verification':
+      case 'appeal':
+      case 'system':
+        return true;
+      default:
+        return true;
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Account Verification Requests
+// ---------------------------------------------------------------------------
+export async function submitVerificationRequest(params: {
+  user: UserPublic;
+  category: string;
+  reason: string;
+  portfolioUrl?: string;
+}): Promise<string> {
+  const reqId = makeId('vreq');
+  const path = `verification_requests/${reqId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      userId: params.user.uid,
+      displayName: params.user.displayName.slice(0, 60),
+      username: params.user.username.slice(0, 30),
+      category: params.category.trim().slice(0, 50),
+      reason: params.reason.trim().slice(0, 600),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.portfolioUrl?.trim()) {
+      payload.portfolioUrl = params.portfolioUrl.trim().slice(0, 300);
+    }
+    await setDoc(doc(db, 'verification_requests', reqId), payload);
+    return reqId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchMyVerificationRequests(uid: string): Promise<VerificationRequest[]> {
+  const path = 'verification_requests';
+  try {
+    const q = query(
+      collection(db, 'verification_requests'),
+      where('userId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(10)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as VerificationRequest));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Content & Suspension Appeals
+// ---------------------------------------------------------------------------
+export async function submitContentAppeal(params: {
+  userId: string;
+  targetType: ContentAppeal['targetType'];
+  targetId: string;
+  reason: string;
+  details?: string;
+}): Promise<string> {
+  const appealId = makeId('apl');
+  const path = `appeals/${appealId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      userId: params.userId,
+      targetType: params.targetType,
+      targetId: params.targetId,
+      reason: params.reason.trim().slice(0, 120),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.details?.trim()) {
+      payload.details = params.details.trim().slice(0, 800);
+    }
+    await setDoc(doc(db, 'appeals', appealId), payload);
+    return appealId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchMyAppeals(uid: string): Promise<ContentAppeal[]> {
+  const path = 'appeals';
+  try {
+    const q = query(
+      collection(db, 'appeals'),
+      where('userId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(15)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ContentAppeal));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Admin Audit Logging & RBAC Operations
+// ---------------------------------------------------------------------------
+export interface AdminActorContext {
+  uid: string;
+  displayName: string;
+  role: AdminRole;
+  photoURL?: string;
+}
+
+export async function logAdminAction(params: {
+  actor: AdminActorContext;
+  action: string;
+  targetType: AuditLogEntry['targetType'];
+  targetId: string;
+  summary: string;
+}): Promise<void> {
+  const logId = makeId('log');
+  try {
+    await setDoc(doc(db, 'audit_logs', logId), {
+      actorId: params.actor.uid,
+      actorName: (params.actor.displayName || 'Admin').slice(0, 60),
+      actorRole: params.actor.role,
+      action: params.action.slice(0, 80),
+      targetType: params.targetType,
+      targetId: params.targetId.slice(0, 128),
+      summary: params.summary.slice(0, 300),
+      createdAt: serverTimestamp(),
+    });
+  } catch (err) {
+    console.warn('Audit log write skipped:', err);
+  }
+}
+
+export async function adminListAuditLogs(max = 80): Promise<AuditLogEntry[]> {
+  const path = 'audit_logs';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'audit_logs'), orderBy('createdAt', 'desc'), limit(max))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as AuditLogEntry));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminListStaffRoles(): Promise<AdminRecord[]> {
+  const path = 'admins';
+  try {
+    const snap = await getDocs(query(collection(db, 'admins'), limit(50)));
+    return snap.docs.map((d) => ({ uid: d.id, ...d.data() } as AdminRecord));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function superAdminGrantOrUpdateRole(params: {
+  targetUser: UserPublic;
+  role: 'admin' | 'moderator';
+  permissions: AdminPermission[];
+  actor: AdminActorContext;
+}): Promise<void> {
+  const path = `admins/${params.targetUser.uid}`;
+  const ref = doc(db, 'admins', params.targetUser.uid);
+  try {
+    const existing = await getDoc(ref);
+    if (existing.exists()) {
+      await updateDoc(ref, {
+        role: params.role,
+        permissions: params.permissions,
+        grantedBy: params.actor.uid,
+        displayName: params.targetUser.displayName.slice(0, 60),
+        username: params.targetUser.username.slice(0, 30),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        uid: params.targetUser.uid,
+        role: params.role,
+        permissions: params.permissions,
+        grantedBy: params.actor.uid,
+        displayName: params.targetUser.displayName.slice(0, 60),
+        username: params.targetUser.username.slice(0, 30),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await logAdminAction({
+      actor: params.actor,
+      action: existing.exists() ? 'update_staff_role' : 'grant_staff_role',
+      targetType: 'role',
+      targetId: params.targetUser.uid,
+      summary: `Set @${params.targetUser.username} role to ${params.role} (${params.permissions.join(', ')})`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function superAdminRevokeRole(
+  targetUid: string,
+  targetUsername: string,
+  actor: AdminActorContext
+): Promise<void> {
+  const path = `admins/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', targetUid));
+    await logAdminAction({
+      actor,
+      action: 'revoke_staff_role',
+      targetType: 'role',
+      targetId: targetUid,
+      summary: `Revoked admin privileges for @${targetUsername}`,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 // Admin Operations
 export async function adminListAllUsers(): Promise<UserPublic[]> {
   const path = 'users';
@@ -1081,14 +1359,39 @@ export async function adminListAllUsers(): Promise<UserPublic[]> {
 
 export async function adminUpdateUserModeration(
   uid: string,
-  updates: { isSuspended?: boolean; isVerified?: boolean }
+  updates: { isSuspended?: boolean; isVerified?: boolean; suspensionReason?: string },
+  actor?: AdminActorContext
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      ...updates,
+    const payload: Record<string, unknown> = {
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (typeof updates.isVerified === 'boolean') payload.isVerified = updates.isVerified;
+    if (typeof updates.isSuspended === 'boolean') {
+      payload.isSuspended = updates.isSuspended;
+      payload.suspensionReason = updates.isSuspended
+        ? (updates.suspensionReason || 'Account suspended for violating VYBE community guidelines.').slice(0, 300)
+        : '';
+    }
+    await updateDoc(doc(db, 'users', uid), payload);
+    if (actor) {
+      const action =
+        typeof updates.isSuspended === 'boolean'
+          ? updates.isSuspended
+            ? 'suspend_user'
+            : 'restore_user'
+          : updates.isVerified
+          ? 'verify_user'
+          : 'unverify_user';
+      await logAdminAction({
+        actor,
+        action,
+        targetType: 'user',
+        targetId: uid,
+        summary: `${action.replace('_', ' ')} for user ${uid}${updates.suspensionReason ? `: ${updates.suspensionReason}` : ''}`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1109,7 +1412,8 @@ export async function adminListReports(): Promise<ReportItem[]> {
 export async function adminResolveReport(
   reportId: string,
   status: 'resolved' | 'dismissed',
-  reviewerId: string
+  reviewerId: string,
+  actor?: AdminActorContext
 ): Promise<void> {
   const path = `reports/${reportId}`;
   try {
@@ -1118,6 +1422,137 @@ export async function adminResolveReport(
       reviewedBy: reviewerId,
       updatedAt: serverTimestamp(),
     });
+    if (actor) {
+      await logAdminAction({
+        actor,
+        action: `report_${status}`,
+        targetType: 'report',
+        targetId: reportId,
+        summary: `Marked report ${reportId} as ${status}`,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminListVerificationRequests(): Promise<VerificationRequest[]> {
+  const path = 'verification_requests';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'verification_requests'), orderBy('createdAt', 'desc'), limit(60))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as VerificationRequest));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminReviewVerificationRequest(params: {
+  request: VerificationRequest;
+  decision: 'approved' | 'rejected';
+  reviewerNote?: string;
+  actor: AdminActorContext;
+}): Promise<void> {
+  const path = `verification_requests/${params.request.id}`;
+  try {
+    await updateDoc(doc(db, 'verification_requests', params.request.id), {
+      status: params.decision,
+      reviewerNote: (params.reviewerNote || '').slice(0, 300),
+      reviewedBy: params.actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    if (params.decision === 'approved') {
+      await updateDoc(doc(db, 'users', params.request.userId), {
+        isVerified: true,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await logAdminAction({
+      actor: params.actor,
+      action: `verification_${params.decision}`,
+      targetType: 'verification',
+      targetId: params.request.id,
+      summary: `${params.decision} verification request for @${params.request.username}`,
+    });
+    await setDoc(doc(db, 'notifications', makeId('notif')), {
+      recipientId: params.request.userId,
+      actorId: params.actor.uid,
+      actorName: params.actor.displayName.slice(0, 60),
+      type: 'verification',
+      targetId: params.request.id,
+      message:
+        params.decision === 'approved'
+          ? 'Your VYBE verification badge request was approved!'
+          : `Your verification request was declined${params.reviewerNote ? `: ${params.reviewerNote}` : '.'}`,
+      read: false,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminListAppeals(): Promise<ContentAppeal[]> {
+  const path = 'appeals';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'appeals'), orderBy('createdAt', 'desc'), limit(60))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ContentAppeal));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminReviewAppeal(params: {
+  appeal: ContentAppeal;
+  decision: 'approved' | 'rejected';
+  reviewerNote?: string;
+  actor: AdminActorContext;
+}): Promise<void> {
+  const path = `appeals/${params.appeal.id}`;
+  try {
+    await updateDoc(doc(db, 'appeals', params.appeal.id), {
+      status: params.decision,
+      reviewerNote: (params.reviewerNote || '').slice(0, 300),
+      reviewedBy: params.actor.uid,
+      updatedAt: serverTimestamp(),
+    });
+    if (params.decision === 'approved') {
+      if (params.appeal.targetType === 'account_suspension') {
+        await updateDoc(doc(db, 'users', params.appeal.userId), {
+          isSuspended: false,
+          suspensionReason: '',
+          updatedAt: serverTimestamp(),
+        });
+      } else if (params.appeal.targetType === 'product_removal') {
+        await updateDoc(doc(db, 'marketplace_products', params.appeal.targetId), {
+          status: 'active',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    }
+    await logAdminAction({
+      actor: params.actor,
+      action: `appeal_${params.decision}`,
+      targetType: 'appeal',
+      targetId: params.appeal.id,
+      summary: `${params.decision} ${params.appeal.targetType} appeal for ${params.appeal.userId}`,
+    });
+    await setDoc(doc(db, 'notifications', makeId('notif')), {
+      recipientId: params.appeal.userId,
+      actorId: params.actor.uid,
+      actorName: params.actor.displayName.slice(0, 60),
+      type: 'appeal',
+      targetId: params.appeal.id,
+      message:
+        params.decision === 'approved'
+          ? 'Your moderation appeal was approved and access has been restored.'
+          : `Your appeal was reviewed and upheld${params.reviewerNote ? `: ${params.reviewerNote}` : '.'}`,
+      read: false,
+      createdAt: serverTimestamp(),
+    }).catch(() => {});
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1133,15 +1568,18 @@ export async function adminListAds(): Promise<Advertisement[]> {
   }
 }
 
-export async function adminCreateAd(params: {
-  sponsorName: string;
-  title: string;
-  body: string;
-  ctaLabel: string;
-  targetUrl: string;
-  budget: number;
-  imageUrl?: string;
-}): Promise<void> {
+export async function adminCreateAd(
+  params: {
+    sponsorName: string;
+    title: string;
+    body: string;
+    ctaLabel: string;
+    targetUrl: string;
+    budget: number;
+    imageUrl?: string;
+  },
+  actor?: AdminActorContext
+): Promise<void> {
   const adId = makeId('ad');
   const path = `advertisements/${adId}`;
   try {
@@ -1153,12 +1591,22 @@ export async function adminCreateAd(params: {
       targetUrl: params.targetUrl.trim().slice(0, 300),
       budget: Math.max(0, Number(params.budget) || 0),
       impressions: 0,
+      clicks: 0,
       status: 'active',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
     if (params.imageUrl) payload.imageUrl = params.imageUrl;
     await setDoc(doc(db, 'advertisements', adId), payload);
+    if (actor) {
+      await logAdminAction({
+        actor,
+        action: 'create_ad',
+        targetType: 'ad',
+        targetId: adId,
+        summary: `Created ad campaign "${params.title.trim()}" for ${params.sponsorName.trim()}`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
   }
@@ -1166,7 +1614,8 @@ export async function adminCreateAd(params: {
 
 export async function adminToggleAdStatus(
   adId: string,
-  status: 'active' | 'paused'
+  status: 'active' | 'paused',
+  actor?: AdminActorContext
 ): Promise<void> {
   const path = `advertisements/${adId}`;
   try {
@@ -1174,6 +1623,15 @@ export async function adminToggleAdStatus(
       status,
       updatedAt: serverTimestamp(),
     });
+    if (actor) {
+      await logAdminAction({
+        actor,
+        action: status === 'active' ? 'activate_ad' : 'pause_ad',
+        targetType: 'ad',
+        targetId: adId,
+        summary: `Set ad campaign ${adId} status to ${status}`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -1191,7 +1649,8 @@ export async function getGlobalAppSettings(): Promise<AppSettings | null> {
 
 export async function adminSaveAppSettings(
   settings: Omit<AppSettings, 'id' | 'updatedAt'>,
-  adminUid: string
+  adminUid: string,
+  actor?: AdminActorContext
 ): Promise<void> {
   const path = 'app_settings/global';
   try {
@@ -1200,6 +1659,15 @@ export async function adminSaveAppSettings(
       updatedBy: adminUid,
       updatedAt: serverTimestamp(),
     });
+    if (actor) {
+      await logAdminAction({
+        actor,
+        action: 'update_platform_settings',
+        targetType: 'settings',
+        targetId: 'global',
+        summary: `Updated settings (maintenance=${settings.maintenanceMode}, registrations=${settings.allowRegistrations}, monetization=${settings.monetizationEnabled})`,
+      });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }

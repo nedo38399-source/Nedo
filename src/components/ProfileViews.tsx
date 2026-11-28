@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Ban,
+  BarChart3,
   Camera,
   Check,
   Edit3,
@@ -127,6 +128,26 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
       : tab === 'media'
       ? userPosts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0)
       : userPosts;
+
+  const creatorStats = useMemo(() => {
+    const likes = userPosts.reduce((sum, p) => sum + (p.likesCount || 0), 0);
+    const comments = userPosts.reduce((sum, p) => sum + (p.commentsCount || 0), 0);
+    const shares = userPosts.reduce((sum, p) => sum + (p.sharesCount || 0), 0);
+    const totalInteractions = likes + comments + shares;
+    const avgPerPost =
+      userPosts.length > 0 ? (totalInteractions / userPosts.length).toFixed(1) : '0.0';
+    const topPost =
+      userPosts.length > 0
+        ? [...userPosts].sort(
+            (a, b) =>
+              (b.likesCount || 0) +
+              (b.commentsCount || 0) * 2 +
+              (b.sharesCount || 0) * 2 -
+              ((a.likesCount || 0) + (a.commentsCount || 0) * 2 + (a.sharesCount || 0) * 2)
+          )[0]
+        : null;
+    return { likes, comments, shares, totalInteractions, avgPerPost, topPost };
+  }, [userPosts]);
 
   return (
     <div className="space-y-5">
@@ -311,6 +332,45 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Creator Engagement Statistics (own profile) */}
+      {isOwn && (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
+              <BarChart3 className="w-4 h-4 text-violet-600 dark:text-cyan-400" />
+              <span>{t('creatorStatsTitle')}</span>
+            </h2>
+            <span className="text-xs font-mono text-violet-600 dark:text-cyan-400 tabular-nums">
+              {creatorStats.avgPerPost} avg/post
+            </span>
+          </div>
+          <div className="grid grid-cols-4 gap-2 text-center">
+            {[
+              { label: t('likes'), val: creatorStats.likes },
+              { label: t('comments'), val: creatorStats.comments },
+              { label: t('shares'), val: creatorStats.shares },
+              { label: t('posts'), val: userPosts.length },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="rounded-xl bg-slate-50 dark:bg-slate-900/70 p-2.5"
+              >
+                <p className="font-mono text-base font-bold text-slate-900 dark:text-white tabular-nums">
+                  {item.val}
+                </p>
+                <p className="text-[11px] text-slate-500 truncate">{item.label}</p>
+              </div>
+            ))}
+          </div>
+          {creatorStats.topPost && (
+            <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              Top post: “{creatorStats.topPost.content.slice(0, 80)}” (
+              {creatorStats.topPost.likesCount} {t('likes')})
+            </p>
+          )}
+        </div>
+      )}
 
       {/* Tabs */}
       <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">

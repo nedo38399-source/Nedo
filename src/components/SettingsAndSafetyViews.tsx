@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BadgeCheck,
   Ban,
   CheckCircle2,
   ChevronRight,
@@ -10,23 +11,53 @@ import {
   Lock,
   LogOut,
   ShieldAlert,
+  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
-import { submitReport, updateUserPrivateSettings } from '../services/vybeData';
-import type { ScreenRoute, UserPublic } from '../types/vybe';
+import {
+  fetchMyVerificationRequests,
+  submitReport,
+  submitVerificationRequest,
+  updateUserPrivateSettings,
+} from '../services/vybeData';
+import type { ScreenRoute, UserPublic, VerificationRequest } from '../types/vybe';
 import { UserAvatar } from './MediaImage';
 import { PWAInstallButton } from './PWAInstallButton';
 
 export const SettingsView: React.FC<{
   onNavigate: (route: ScreenRoute) => void;
 }> = ({ onNavigate }) => {
-  const { profile, privateData, logout, deleteAccount } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    privateData,
+    isAdmin,
+    isSuperAdmin,
+    adminRole,
+    systemAuthority,
+    authorityLoaded,
+    canClaimSuperAdmin,
+    claimSuperAdmin,
+    logout,
+    deleteAccount,
+  } = useAuth();
   const { t, language, setLanguage } = useLanguage();
   const { theme, setTheme } = useTheme();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [claimingAdmin, setClaimingAdmin] = useState(false);
+  const [claimError, setClaimError] = useState('');
+
+  // Verification Request State
+  const [verifyCategory, setVerifyCategory] = useState('Creator');
+  const [verifyReason, setVerifyReason] = useState('');
+  const [verifyPortfolio, setVerifyPortfolio] = useState('');
+  const [verifyBusy, setVerifyBusy] = useState(false);
+  const [verifyError, setVerifyError] = useState('');
+  const [myVerifyReqs, setMyVerifyReqs] = useState<VerificationRequest[]>([]);
+
   const [notifPrefs, setNotifPrefs] = useState(
     privateData?.notificationPrefs || {
       follows: true,
@@ -38,6 +69,13 @@ export const SettingsView: React.FC<{
     }
   );
 
+  useEffect(() => {
+    if (!profile || profile.isVerified) return;
+    fetchMyVerificationRequests(profile.uid)
+      .then(setMyVerifyReqs)
+      .catch(() => {});
+  }, [profile?.uid, profile?.isVerified]);
+
   const handleToggleNotif = async (key: keyof typeof notifPrefs) => {
     const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
     setNotifPrefs(updated);
@@ -46,11 +84,189 @@ export const SettingsView: React.FC<{
     }
   };
 
+  const hasPendingVerification = myVerifyReqs.some((r) => r.status === 'pending');
+
   return (
     <div className="space-y-5 max-w-3xl">
       <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
         {t('settingsTitle')}
       </h1>
+
+      {/* Platform Authority / Super Admin Setup */}
+      {authorityLoaded && (
+        <section className="rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-gradient-to-br from-amber-50/60 to-white dark:from-[#16192C] dark:to-[#0D1426] p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-700 dark:text-amber-300">
+              {isSuperAdmin ? (
+                <Crown className="w-5 h-5" />
+              ) : (
+                <ShieldCheck className="w-5 h-5" />
+              )}
+              <h2 className="font-display text-sm font-bold">{t('claimSuperAdminTitle')}</h2>
+            </div>
+            {isAdmin && (
+              <button
+                type="button"
+                onClick={() => onNavigate('admin_dashboard')}
+                className="px-3.5 py-1.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+              >
+                {t('navAdmin')}
+              </button>
+            )}
+          </div>
+
+          {systemAuthority ? (
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              {isSuperAdmin
+                ? 'Your account holds locked Root Super Admin authority on VYBE.'
+                : adminRole
+                ? `Your account holds ${adminRole.replace('_', ' ')} privileges assigned by the Super Admin.`
+                : 'Super Admin authority is securely locked and managed on the server.'}
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                {t('claimSuperAdminDesc')}
+              </p>
+              {claimError && <p className="text-xs text-rose-600">{claimError}</p>}
+              {!firebaseUser?.emailVerified ? (
+                <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+                  Verify your email address first to unlock the one-time Super Admin setup claim.
+                </p>
+              ) : canClaimSuperAdmin ? (
+                <button
+                  type="button"
+                  disabled={claimingAdmin}
+                  onClick={async () => {
+                    setClaimingAdmin(true);
+                    setClaimError('');
+                    try {
+                      await claimSuperAdmin();
+                    } catch (err) {
+                      setClaimError(err instanceof Error ? err.message : t('errorGeneric'));
+                    } finally {
+                      setClaimingAdmin(false);
+                    }
+                  }}
+                  className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold min-h-[40px]"
+                >
+                  {claimingAdmin ? t('loading') : t('claimSuperAdminBtn')}
+                </button>
+              ) : (
+                <p className="text-xs text-slate-500">
+                  Super Admin setup is restricted to the configured VITE_SUPER_ADMIN_UID account.
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Account Verification Request */}
+      {profile && !profile.isVerified && (
+        <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-3">
+          <div className="flex items-center gap-2 text-blue-600 dark:text-cyan-400">
+            <BadgeCheck className="w-5 h-5" />
+            <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+              {t('verificationRequestTitle')}
+            </h2>
+          </div>
+
+          {myVerifyReqs.length > 0 && (
+            <div className="space-y-1.5">
+              {myVerifyReqs.slice(0, 2).map((r) => (
+                <div
+                  key={r.id}
+                  className="rounded-xl border border-slate-100 dark:border-slate-800 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                >
+                  <span className="text-slate-700 dark:text-slate-200 truncate">
+                    {r.category} — {r.reason}
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-md font-semibold uppercase shrink-0 ${
+                      r.status === 'approved'
+                        ? 'bg-emerald-100 text-emerald-700'
+                        : r.status === 'rejected'
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-amber-100 text-amber-700'
+                    }`}
+                  >
+                    {r.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!hasPendingVerification && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!profile || verifyReason.trim().length < 10) {
+                  setVerifyError('Please write at least 10 characters explaining your request.');
+                  return;
+                }
+                setVerifyBusy(true);
+                setVerifyError('');
+                try {
+                  await submitVerificationRequest({
+                    user: profile,
+                    category: verifyCategory,
+                    reason: verifyReason,
+                    portfolioUrl: verifyPortfolio,
+                  });
+                  setVerifyReason('');
+                  setVerifyPortfolio('');
+                  const refreshed = await fetchMyVerificationRequests(profile.uid);
+                  setMyVerifyReqs(refreshed);
+                } catch (err) {
+                  setVerifyError(err instanceof Error ? err.message : t('errorGeneric'));
+                } finally {
+                  setVerifyBusy(false);
+                }
+              }}
+              className="space-y-2.5"
+            >
+              <select
+                value={verifyCategory}
+                onChange={(e) => setVerifyCategory(e.target.value)}
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              >
+                <option value="Creator">Digital Creator</option>
+                <option value="Artist & Musician">Artist & Musician</option>
+                <option value="Public Figure">Public Figure</option>
+                <option value="Brand & Studio">Brand & Studio</option>
+                <option value="Developer & Builder">Developer & Builder</option>
+              </select>
+              <textarea
+                rows={2}
+                required
+                minLength={10}
+                maxLength={600}
+                value={verifyReason}
+                onChange={(e) => setVerifyReason(e.target.value)}
+                placeholder="Tell moderators why your account should be verified..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+              <input
+                type="url"
+                value={verifyPortfolio}
+                onChange={(e) => setVerifyPortfolio(e.target.value)}
+                placeholder="Portfolio or official website URL (optional)"
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+              {verifyError && <p className="text-xs text-rose-600">{verifyError}</p>}
+              <button
+                type="submit"
+                disabled={verifyBusy}
+                className="px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold min-h-[38px]"
+              >
+                {verifyBusy ? t('loading') : t('submit')}
+              </button>
+            </form>
+          )}
+        </section>
+      )}
 
       {/* Appearance */}
       <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-4">

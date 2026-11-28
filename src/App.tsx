@@ -49,11 +49,14 @@ import {
 } from './components/SettingsAndSafetyViews';
 import { AdminDashboard } from './components/AdminDashboard';
 import {
+  fetchMyAppeals,
+  filterNotificationsByPrefs,
   getFollowingIds,
   getUserPublic,
   listActiveAds,
   listActiveUsers,
   startOrOpenConversation,
+  submitContentAppeal,
   subscribeCommunities,
   subscribeMarketplaceProducts,
   subscribeNotifications,
@@ -64,6 +67,7 @@ import {
 import type {
   Advertisement,
   Community,
+  ContentAppeal,
   MarketplaceProduct,
   NotificationItem,
   Post,
@@ -116,6 +120,13 @@ const VybeShell: React.FC = () => {
     id: string;
   } | null>(null);
   const [verificationMsg, setVerificationMsg] = useState('');
+  const pendingFollowUidsRef = useRef<Set<string>>(new Set());
+
+  const [myAppeals, setMyAppeals] = useState<ContentAppeal[]>([]);
+  const [appealReason, setAppealReason] = useState('');
+  const [appealDetails, setAppealDetails] = useState('');
+  const [appealBusy, setAppealBusy] = useState(false);
+  const [appealNotice, setAppealNotice] = useState('');
 
   useEffect(() => {
     const timer = setTimeout(() => setSplashDone(true), 650);
@@ -132,6 +143,9 @@ const VybeShell: React.FC = () => {
     listActiveUsers().then(setUsers).catch(() => {});
     listActiveAds().then(setAds).catch(() => {});
     getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
+    if (profile.isSuspended) {
+      fetchMyAppeals(profile.uid).then(setMyAppeals).catch(() => {});
+    }
 
     return () => {
       unsubPosts();
@@ -139,7 +153,7 @@ const VybeShell: React.FC = () => {
       unsubProducts();
       unsubNotifs();
     };
-  }, [firebaseUser?.uid, profile?.uid]);
+  }, [firebaseUser?.uid, profile?.uid, profile?.isSuspended]);
 
   if (!splashDone || !isAuthReady) {
     return <SplashScreen />;
@@ -160,22 +174,110 @@ const VybeShell: React.FC = () => {
   }
 
   if (profile.isSuspended) {
+    const hasPendingAppeal = myAppeals.some(
+      (a) => a.targetType === 'account_suspension' && a.status === 'pending'
+    );
     return (
       <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#070B19] p-6">
-        <div className="max-w-md w-full rounded-3xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-[#0D1426] p-6 text-center space-y-4">
-          <h1 className="font-display text-xl font-bold text-rose-600">
-            {t('suspendedAccount')}
-          </h1>
-          <p className="text-sm text-slate-600 dark:text-slate-300">
-            Your VYBE account is currently suspended by moderation.
-          </p>
-          <button
-            type="button"
-            onClick={logout}
-            className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
-          >
-            {t('signOut')}
-          </button>
+        <div className="max-w-lg w-full rounded-3xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-[#0D1426] p-6 space-y-4">
+          <div className="text-center space-y-2">
+            <h1 className="font-display text-xl font-bold text-rose-600">
+              {t('suspendedAccount')}
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Your VYBE account is currently suspended by moderation.
+            </p>
+            {profile.suspensionReason && (
+              <p className="text-xs rounded-xl bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900/60 p-3 text-rose-700 dark:text-rose-200">
+                Reason: {profile.suspensionReason}
+              </p>
+            )}
+          </div>
+
+          {myAppeals.length > 0 && (
+            <div className="space-y-1.5">
+              <p className="text-xs font-semibold text-slate-500">Recent Appeals</p>
+              {myAppeals.slice(0, 3).map((a) => (
+                <div
+                  key={a.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs flex items-center justify-between gap-2"
+                >
+                  <span className="truncate text-slate-700 dark:text-slate-200">{a.reason}</span>
+                  <span className="font-semibold uppercase text-amber-600 shrink-0">
+                    {a.status}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!hasPendingAppeal && (
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (appealReason.trim().length < 5) return;
+                setAppealBusy(true);
+                setAppealNotice('');
+                try {
+                  await submitContentAppeal({
+                    userId: profile.uid,
+                    targetType: 'account_suspension',
+                    targetId: profile.uid,
+                    reason: appealReason,
+                    details: appealDetails,
+                  });
+                  setAppealReason('');
+                  setAppealDetails('');
+                  setAppealNotice('Your appeal has been submitted for moderator review.');
+                  const next = await fetchMyAppeals(profile.uid).catch(() => []);
+                  setMyAppeals(next);
+                } finally {
+                  setAppealBusy(false);
+                }
+              }}
+              className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-slate-800"
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white">
+                {t('submitAppealTitle')}
+              </p>
+              <input
+                type="text"
+                required
+                minLength={5}
+                maxLength={120}
+                value={appealReason}
+                onChange={(e) => setAppealReason(e.target.value)}
+                placeholder="Appeal summary (e.g., Mistaken moderation flag)..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+              <textarea
+                rows={2}
+                maxLength={800}
+                value={appealDetails}
+                onChange={(e) => setAppealDetails(e.target.value)}
+                placeholder="Additional context for the moderation team..."
+                className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs"
+              />
+              {appealNotice && <p className="text-xs text-emerald-600">{appealNotice}</p>}
+              <button
+                type="submit"
+                disabled={appealBusy}
+                className="w-full py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold"
+              >
+                {appealBusy ? t('loading') : t('submit')}
+              </button>
+            </form>
+          )}
+
+          <div className="text-center pt-1">
+            <button
+              type="button"
+              onClick={logout}
+              className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+            >
+              {t('signOut')}
+            </button>
+          </div>
         </div>
       </div>
     );
@@ -183,9 +285,10 @@ const VybeShell: React.FC = () => {
 
   const savedPostIds = privateData?.savedPostIds || [];
   const blockedUserIds = privateData?.blockedUserIds || [];
-  const unreadNotifCount = notifications.filter((n) => !n.read).length;
-
-  const pendingFollowUidsRef = useRef<Set<string>>(new Set());
+  const unreadNotifCount = filterNotificationsByPrefs(
+    notifications,
+    privateData?.notificationPrefs
+  ).filter((n) => !n.read).length;
 
   const handleToggleFollow = async (targetUid: string) => {
     if (!targetUid || targetUid === profile.uid) return;
