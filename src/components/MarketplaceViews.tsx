@@ -1,0 +1,414 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Flag,
+  MapPin,
+  MessageSquare,
+  Plus,
+  ShoppingBag,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import {
+  createMarketplaceProduct,
+  updateMarketplaceProductStatus,
+} from '../services/vybeData';
+import type { MarketplaceProduct } from '../types/vybe';
+import { compressImageFile } from '../utils/imageCompressor';
+import { MediaImage, UserAvatar } from './MediaImage';
+
+interface MarketplaceViewProps {
+  products: MarketplaceProduct[];
+  onSelectProduct: (p: MarketplaceProduct) => void;
+}
+
+export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
+  products,
+  onSelectProduct,
+}) => {
+  const { profile } = useAuth();
+  const { t } = useLanguage();
+  const [search, setSearch] = useState('');
+  const [category, setCategory] = useState('All');
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [price, setPrice] = useState('');
+  const [prodCategory, setProdCategory] = useState('Audio Gear');
+  const [condition, setCondition] = useState<'new' | 'like_new' | 'used'>('like_new');
+  const [location, setLocation] = useState(profile?.country || 'Global');
+  const [imageUrls, setImageUrls] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+
+  const categories = ['All', 'Audio Gear', 'Photography', 'Design Tools', 'Digital Assets', 'Other'];
+
+  const filtered = products.filter((p) => {
+    const matchCat = category === 'All' || p.category === category;
+    const q = search.trim().toLowerCase();
+    const matchSearch =
+      !q || p.title.toLowerCase().includes(q) || p.description.toLowerCase().includes(q);
+    return matchCat && matchSearch;
+  });
+
+  const handlePublish = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await createMarketplaceProduct({
+        seller: profile,
+        title,
+        description,
+        price: Number(price) || 0,
+        category: prodCategory,
+        condition,
+        location,
+        imageUrls,
+      });
+      setModalOpen(false);
+      setTitle('');
+      setDescription('');
+      setPrice('');
+      setImageUrls([]);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+          {t('marketplaceTitle')}
+        </h1>
+        <button
+          type="button"
+          onClick={() => setModalOpen(true)}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-xs font-semibold min-h-[44px]"
+        >
+          <Plus className="w-4 h-4" />
+          <span>{t('publishProduct')}</span>
+        </button>
+      </div>
+
+      <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-4 py-2.5 text-xs text-slate-600 dark:text-slate-300">
+        {t('paymentDisabledNotice')}
+      </div>
+
+      <input
+        type="search"
+        value={search}
+        onChange={(e) => setSearch(e.target.value)}
+        placeholder={t('searchPlaceholder')}
+        className="w-full px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] text-sm text-slate-900 dark:text-white min-h-[44px]"
+      />
+
+      <div className="flex gap-1.5 overflow-x-auto pb-1">
+        {categories.map((cat) => (
+          <button
+            key={cat}
+            type="button"
+            onClick={() => setCategory(cat)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium whitespace-nowrap min-h-[38px] ${
+              category === cat
+                ? 'bg-violet-600 text-white'
+                : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {cat}
+          </button>
+        ))}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+          <ShoppingBag className="w-8 h-8 mx-auto text-slate-400 mb-2" />
+          <p className="text-sm text-slate-500">{t('noProductsYet')}</p>
+        </div>
+      ) : (
+        <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-4">
+          {filtered.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => onSelectProduct(item)}
+              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden text-start hover:border-violet-400 transition-colors flex flex-col"
+            >
+              <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-900">
+                <MediaImage
+                  src={item.imageUrls?.[0]}
+                  alt={item.title}
+                  fallbackText={item.title}
+                />
+              </div>
+              <div className="p-4 flex-1 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-slate-500">{item.category}</span>
+                    <span className="font-mono text-sm font-bold text-violet-600 dark:text-cyan-400 tabular-nums">
+                      ${item.price}
+                    </span>
+                  </div>
+                  <h3 className="mt-1 font-display text-sm font-bold text-slate-900 dark:text-white line-clamp-1">
+                    {item.title}
+                  </h3>
+                </div>
+                <p className="mt-2 text-xs text-slate-500 truncate">
+                  {item.location || 'Global'} · {item.sellerName}
+                </p>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {modalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-6 shadow-xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+                {t('publishProduct')}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setModalOpen(false)}
+                className="w-9 h-9 rounded-xl flex items-center justify-center text-slate-500"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handlePublish} className="mt-4 space-y-3.5">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {t('productTitle')}
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={2}
+                  maxLength={100}
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('price')}
+                  </label>
+                  <input
+                    type="number"
+                    required
+                    min={0}
+                    step="0.01"
+                    value={price}
+                    onChange={(e) => setPrice(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('condition')}
+                  </label>
+                  <select
+                    value={condition}
+                    onChange={(e) => setCondition(e.target.value as 'new' | 'like_new' | 'used')}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                  >
+                    <option value="new">{t('conditionNew')}</option>
+                    <option value="like_new">{t('conditionLikeNew')}</option>
+                    <option value="used">{t('conditionUsed')}</option>
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('category')}
+                  </label>
+                  <select
+                    value={prodCategory}
+                    onChange={(e) => setProdCategory(e.target.value)}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                  >
+                    {categories.filter((c) => c !== 'All').map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                    {t('location')}
+                  </label>
+                  <input
+                    type="text"
+                    value={location}
+                    onChange={(e) => setLocation(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {t('productDesc')}
+                </label>
+                <textarea
+                  rows={3}
+                  required
+                  minLength={5}
+                  maxLength={1500}
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  {t('addImages')}
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={async (e) => {
+                    const files = Array.from(e.target.files || []).slice(0, 3);
+                    const imgs = await Promise.all(
+                      files.map((f) => compressImageFile(f, 960, 100000))
+                    );
+                    setImageUrls(imgs);
+                  }}
+                  className="text-xs text-slate-600 dark:text-slate-300"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold min-h-[44px]"
+              >
+                {busy ? t('loading') : t('publish')}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+export const ProductDetailsView: React.FC<{
+  product: MarketplaceProduct;
+  onBack: () => void;
+  onContactSeller: (sellerId: string) => void;
+  onOpenProfile: (uid: string) => void;
+  onReportProduct: (productId: string) => void;
+}> = ({ product, onBack, onContactSeller, onOpenProfile, onReportProduct }) => {
+  const { profile } = useAuth();
+  const { t, isRTL } = useLanguage();
+  const BackIcon = isRTL ? ArrowRight : ArrowLeft;
+  const isSeller = profile?.uid === product.sellerId;
+
+  return (
+    <div className="space-y-5">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
+      >
+        <BackIcon className="w-4 h-4" />
+        <span>{t('back')}</span>
+      </button>
+
+      <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden grid lg:grid-cols-2">
+        <div className="aspect-[4/3] lg:aspect-auto bg-slate-100 dark:bg-slate-900">
+          <MediaImage
+            src={product.imageUrls?.[0]}
+            alt={product.title}
+            fallbackText={product.title}
+          />
+        </div>
+        <div className="p-6 flex flex-col justify-between space-y-5">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-violet-600 dark:text-cyan-400">
+                {product.category}
+              </span>
+              <span className="font-mono text-2xl font-bold text-slate-900 dark:text-white tabular-nums">
+                ${product.price}
+              </span>
+            </div>
+            <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-white">
+              {product.title}
+            </h1>
+            <div className="flex items-center gap-3 text-xs text-slate-500">
+              <span className="capitalize">{product.condition.replace('_', ' ')}</span>
+              <span aria-hidden="true">·</span>
+              <span className="inline-flex items-center gap-1">
+                <MapPin className="w-3.5 h-3.5" />
+                {product.location || 'Global'}
+              </span>
+            </div>
+            <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+              {product.description}
+            </p>
+          </div>
+
+          <div className="space-y-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => onOpenProfile(product.sellerId)}
+              className="flex items-center gap-3 text-start"
+            >
+              <UserAvatar src={product.sellerPhoto} name={product.sellerName} />
+              <div>
+                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                  {product.sellerName}
+                </p>
+                <p className="text-xs text-slate-500">@{product.sellerUsername || 'seller'}</p>
+              </div>
+            </button>
+
+            <div className="flex flex-wrap gap-2">
+              {!isSeller ? (
+                <button
+                  type="button"
+                  onClick={() => onContactSeller(product.sellerId)}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold min-h-[44px]"
+                >
+                  <MessageSquare className="w-4 h-4" />
+                  <span>{t('contactSeller')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await updateMarketplaceProductStatus(product.id, 'sold');
+                    onBack();
+                  }}
+                  className="flex-1 px-5 py-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold min-h-[44px]"
+                >
+                  {t('markAsSold')}
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onReportProduct(product.id)}
+                className="px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-amber-600 min-h-[44px]"
+                title={t('report')}
+              >
+                <Flag className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-[11px] text-slate-500">{t('paymentDisabledNotice')}</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,834 @@
+import React, { useEffect, useState } from 'react';
+import {
+  Bell,
+  Compass,
+  Film,
+  Home,
+  MessageSquare,
+  Moon,
+  PlusSquare,
+  Search,
+  Settings,
+  Shield,
+  ShoppingBag,
+  Sun,
+  User as UserIcon,
+  Users,
+} from 'lucide-react';
+import { AuthProvider, useAuth } from './context/AuthContext';
+import { LanguageProvider, useLanguage } from './context/LanguageContext';
+import { ThemeProvider, useTheme } from './context/ThemeContext';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { VybeLogo } from './components/VybeLogo';
+import { UserAvatar } from './components/MediaImage';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { OnboardingScreens, SplashScreen } from './components/SplashAndOnboarding';
+import { AuthScreens, type AuthScreenMode } from './components/AuthScreens';
+import {
+  ExploreView,
+  GlobalSearchView,
+  HomeFeedView,
+} from './components/FeedAndExplore';
+import { ShortVideosView } from './components/ShortVideosView';
+import { CreatePostModal } from './components/CreatePostModal';
+import { CommunitiesView, CommunityDetailsView } from './components/CommunitiesViews';
+import { MessagesView } from './components/MessagesView';
+import { NotificationsView } from './components/NotificationsView';
+import {
+  EditProfileView,
+  FollowersFollowingView,
+  UserProfileView,
+} from './components/ProfileViews';
+import { MarketplaceView, ProductDetailsView } from './components/MarketplaceViews';
+import {
+  BlockedUsersView,
+  HelpSupportView,
+  PrivacySettingsView,
+  ReportContentModal,
+  SettingsView,
+} from './components/SettingsAndSafetyViews';
+import { AdminDashboard } from './components/AdminDashboard';
+import {
+  getFollowingIds,
+  listActiveAds,
+  listActiveUsers,
+  startOrOpenConversation,
+  subscribeCommunities,
+  subscribeMarketplaceProducts,
+  subscribeNotifications,
+  subscribePublicPosts,
+  toggleFollowUser,
+  updateUserPrivateSettings,
+} from './services/vybeData';
+import type {
+  Advertisement,
+  Community,
+  MarketplaceProduct,
+  NotificationItem,
+  Post,
+  ScreenRoute,
+  UserPublic,
+} from './types/vybe';
+
+const VybeShell: React.FC = () => {
+  const {
+    firebaseUser,
+    profile,
+    privateData,
+    isAdmin,
+    isAuthReady,
+    resendVerificationEmail,
+    refreshVerification,
+    logout,
+  } = useAuth();
+  const { t, language, setLanguage } = useLanguage();
+  const { resolvedTheme, setTheme } = useTheme();
+
+  const [splashDone, setSplashDone] = useState(false);
+  const [onboarded, setOnboarded] = useState(
+    () => localStorage.getItem('vybe_onboarded') === 'true'
+  );
+  const [authMode, setAuthMode] = useState<AuthScreenMode>('login');
+  const [route, setRoute] = useState<ScreenRoute>('feed');
+
+  // Shared live datasets
+  const [posts, setPosts] = useState<Post[]>([]);
+  const [users, setUsers] = useState<UserPublic[]>([]);
+  const [communities, setCommunities] = useState<Community[]>([]);
+  const [products, setProducts] = useState<MarketplaceProduct[]>([]);
+  const [notifications, setNotifications] = useState<NotificationItem[]>([]);
+  const [ads, setAds] = useState<Advertisement[]>([]);
+  const [followingIds, setFollowingIds] = useState<string[]>([]);
+
+  // View parameters & modals
+  const [selectedProfileUid, setSelectedProfileUid] = useState<string>('');
+  const [followListTab, setFollowListTab] = useState<'followers' | 'following'>('followers');
+  const [selectedCommunity, setSelectedCommunity] = useState<Community | null>(null);
+  const [selectedProduct, setSelectedProduct] = useState<MarketplaceProduct | null>(null);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [searchInitialQuery, setSearchInitialQuery] = useState('');
+  const [createPostOpen, setCreatePostOpen] = useState(false);
+  const [createPostDefaultComm, setCreatePostDefaultComm] = useState<string | undefined>(undefined);
+  const [editingPost, setEditingPost] = useState<Post | null>(null);
+  const [reportTarget, setReportTarget] = useState<{
+    type: 'post' | 'user' | 'product' | 'community';
+    id: string;
+  } | null>(null);
+  const [verificationMsg, setVerificationMsg] = useState('');
+
+  useEffect(() => {
+    const timer = setTimeout(() => setSplashDone(true), 650);
+    return () => clearTimeout(timer);
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseUser || !profile) return;
+    const unsubPosts = subscribePublicPosts(setPosts);
+    const unsubComms = subscribeCommunities(setCommunities);
+    const unsubProducts = subscribeMarketplaceProducts(setProducts);
+    const unsubNotifs = subscribeNotifications(profile.uid, setNotifications);
+
+    listActiveUsers().then(setUsers).catch(() => {});
+    listActiveAds().then(setAds).catch(() => {});
+    getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
+
+    return () => {
+      unsubPosts();
+      unsubComms();
+      unsubProducts();
+      unsubNotifs();
+    };
+  }, [firebaseUser?.uid, profile?.uid]);
+
+  if (!splashDone || !isAuthReady) {
+    return <SplashScreen />;
+  }
+
+  if (!firebaseUser || !profile) {
+    if (!onboarded) {
+      return (
+        <OnboardingScreens
+          onDone={() => {
+            localStorage.setItem('vybe_onboarded', 'true');
+            setOnboarded(true);
+          }}
+        />
+      );
+    }
+    return <AuthScreens mode={authMode} onChangeMode={setAuthMode} />;
+  }
+
+  if (profile.isSuspended) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-white dark:bg-[#070B19] p-6">
+        <div className="max-w-md w-full rounded-3xl border border-rose-200 dark:border-rose-900 bg-white dark:bg-[#0D1426] p-6 text-center space-y-4">
+          <h1 className="font-display text-xl font-bold text-rose-600">
+            {t('suspendedAccount')}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Your VYBE account is currently suspended by moderation.
+          </p>
+          <button
+            type="button"
+            onClick={logout}
+            className="px-5 py-2.5 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-xs font-semibold"
+          >
+            {t('signOut')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const savedPostIds = privateData?.savedPostIds || [];
+  const blockedUserIds = privateData?.blockedUserIds || [];
+  const unreadNotifCount = notifications.filter((n) => !n.read).length;
+
+  const handleToggleFollow = async (targetUid: string) => {
+    const target = users.find((u) => u.uid === targetUid);
+    if (!target || target.uid === profile.uid) return;
+    const isF = followingIds.includes(targetUid);
+    setFollowingIds((prev) =>
+      isF ? prev.filter((id) => id !== targetUid) : [...prev, targetUid]
+    );
+    try {
+      await toggleFollowUser(profile, target, isF);
+    } catch {
+      getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
+    }
+  };
+
+  const handleToggleSave = async (postId: string) => {
+    const next = savedPostIds.includes(postId)
+      ? savedPostIds.filter((id) => id !== postId)
+      : [...savedPostIds, postId];
+    await updateUserPrivateSettings(profile.uid, { savedPostIds: next }).catch(() => {});
+  };
+
+  const handleToggleBlock = async (uid: string) => {
+    const next = blockedUserIds.includes(uid)
+      ? blockedUserIds.filter((id) => id !== uid)
+      : [...blockedUserIds, uid];
+    await updateUserPrivateSettings(profile.uid, { blockedUserIds: next }).catch(() => {});
+  };
+
+  const openProfile = (uid: string) => {
+    setSelectedProfileUid(uid);
+    setRoute('profile');
+  };
+
+  const openMessageWithUser = async (target: UserPublic) => {
+    const convId = await startOrOpenConversation(profile, target);
+    setActiveConversationId(convId);
+    setRoute('messages');
+  };
+
+  const navItems: Array<{ id: ScreenRoute; label: string; icon: React.FC<{ className?: string }>; badge?: number }> = [
+    { id: 'feed', label: t('navHome'), icon: Home },
+    { id: 'explore', label: t('navExplore'), icon: Compass },
+    { id: 'short_videos', label: t('navVideos'), icon: Film },
+    { id: 'communities', label: t('navCommunities'), icon: Users },
+    { id: 'messages', label: t('navMessages'), icon: MessageSquare },
+    { id: 'notifications', label: t('navNotifications'), icon: Bell, badge: unreadNotifCount },
+    { id: 'marketplace', label: t('navMarketplace'), icon: ShoppingBag },
+    { id: 'search', label: t('navSearch'), icon: Search },
+    { id: 'settings', label: t('navSettings'), icon: Settings },
+  ];
+
+  return (
+    <div className="min-h-screen bg-slate-50 dark:bg-[#070B19] text-slate-900 dark:text-slate-100 pb-20 lg:pb-6">
+      <OfflineIndicator />
+
+      {/* Mobile Compact Header (<= 52px) */}
+      <header className="lg:hidden sticky top-0 z-30 h-13 bg-white/90 dark:bg-[#070B19]/90 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 px-4 flex items-center justify-between gap-4">
+        <button type="button" onClick={() => setRoute('feed')}>
+          <VybeLogo size={28} />
+        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setRoute('search')}
+            aria-label={t('navSearch')}
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoute('notifications')}
+            aria-label={t('navNotifications')}
+            className="relative w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+          >
+            <Bell className="w-4 h-4" />
+            {unreadNotifCount > 0 && (
+              <span className="absolute top-1.5 end-1.5 w-2 h-2 rounded-full bg-violet-600" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoute('messages')}
+            aria-label={t('navMessages')}
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+          >
+            <MessageSquare className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setRoute('settings')}
+            aria-label={t('navSettings')}
+            className="w-10 h-10 rounded-xl flex items-center justify-center text-slate-600 dark:text-slate-300"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* Email Verification Notice (for Email/Password accounts) */}
+      {!firebaseUser.emailVerified && (
+        <div className="bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-900/60 px-4 py-2.5">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-800 dark:text-amber-200">
+            <span>{verificationMsg || t('verifyEmailBanner')}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  await resendVerificationEmail();
+                  setVerificationMsg(t('verificationSent'));
+                }}
+                className="px-3 py-1 rounded-lg bg-amber-600 text-white font-medium"
+              >
+                {t('resendVerification')}
+              </button>
+              <button
+                type="button"
+                onClick={() => refreshVerification()}
+                className="px-3 py-1 rounded-lg border border-amber-400 font-medium"
+              >
+                {t('refreshStatus')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Desktop 3-Column Workspace & Mobile Main Viewport */}
+      <div className="max-w-7xl mx-auto px-4 lg:px-6 pt-4 lg:pt-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Left Navigation Sidebar (Desktop) */}
+        <aside className="hidden lg:flex lg:col-span-3 flex-col justify-between sticky top-6 self-start h-[calc(100vh-3rem)]">
+          <div className="space-y-4">
+            <div className="px-2 flex items-center justify-between">
+              <button type="button" onClick={() => setRoute('feed')}>
+                <VybeLogo size={34} />
+              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
+                  aria-label="Toggle theme"
+                  className="w-9 h-9 rounded-xl border border-slate-200 dark:border-slate-800 flex items-center justify-center text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800"
+                >
+                  {resolvedTheme === 'dark' ? (
+                    <Sun className="w-4 h-4" />
+                  ) : (
+                    <Moon className="w-4 h-4" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLanguage(language === 'en' ? 'ar' : 'en')}
+                  className="px-2.5 h-9 rounded-xl border border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200"
+                >
+                  {language === 'en' ? 'AR' : 'EN'}
+                </button>
+              </div>
+            </div>
+
+            <nav className="space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = route === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setRoute(item.id)}
+                    className={`w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+                      active
+                        ? 'bg-gradient-to-r from-violet-600/12 to-blue-600/12 text-violet-700 dark:text-cyan-300 font-semibold'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
+                    }`}
+                  >
+                    <span className="flex items-center gap-3">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      <span>{item.label}</span>
+                    </span>
+                    {item.badge && item.badge > 0 ? (
+                      <span className="px-2 py-0.5 rounded-full bg-violet-600 text-white text-[11px] font-bold tabular-nums">
+                        {item.badge}
+                      </span>
+                    ) : null}
+                  </button>
+                );
+              })}
+
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => setRoute('admin_dashboard')}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors ${
+                    route === 'admin_dashboard'
+                      ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-900'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-900'
+                  }`}
+                >
+                  <Shield className="w-4 h-4 shrink-0" />
+                  <span>{t('navAdmin')}</span>
+                </button>
+              )}
+            </nav>
+
+            <button
+              type="button"
+              onClick={() => {
+                setEditingPost(null);
+                setCreatePostDefaultComm(undefined);
+                setCreatePostOpen(true);
+              }}
+              className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-violet-600 via-blue-600 to-cyan-500 text-white text-sm font-semibold shadow-sm hover:opacity-95 transition-opacity min-h-[44px]"
+            >
+              {t('createPost')}
+            </button>
+          </div>
+
+          <div className="space-y-3">
+            <PWAInstallButton compact />
+            <button
+              type="button"
+              onClick={() => openProfile(profile.uid)}
+              className="w-full p-2.5 rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] flex items-center gap-3 text-start hover:border-violet-400 transition-colors"
+            >
+              <UserAvatar src={profile.photoURL} name={profile.displayName} sizeClass="w-10 h-10" />
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
+                  {profile.displayName}
+                </p>
+                <p className="text-xs text-slate-500 truncate">@{profile.username}</p>
+              </div>
+            </button>
+          </div>
+        </aside>
+
+        {/* Main Content Viewport */}
+        <main className={route === 'admin_dashboard' ? 'lg:col-span-9' : 'lg:col-span-6'}>
+          {route === 'feed' && (
+            <HomeFeedView
+              posts={posts}
+              ads={ads}
+              followingIds={followingIds}
+              savedPostIds={savedPostIds}
+              blockedUserIds={blockedUserIds}
+              onToggleFollow={handleToggleFollow}
+              onToggleSave={handleToggleSave}
+              onOpenProfile={openProfile}
+              onOpenCreatePost={() => {
+                setEditingPost(null);
+                setCreatePostDefaultComm(undefined);
+                setCreatePostOpen(true);
+              }}
+              onEditPost={(p) => {
+                setEditingPost(p);
+                setCreatePostOpen(true);
+              }}
+              onReportPost={(id) => setReportTarget({ type: 'post', id })}
+              onSelectHashtag={(tag) => {
+                setSearchInitialQuery(`#${tag}`);
+                setRoute('search');
+              }}
+            />
+          )}
+
+          {route === 'explore' && (
+            <ExploreView
+              posts={posts}
+              users={users}
+              communities={communities}
+              followingIds={followingIds}
+              onToggleFollow={handleToggleFollow}
+              onOpenProfile={openProfile}
+              onOpenCommunity={(c) => {
+                setSelectedCommunity(c);
+                setRoute('community_details');
+              }}
+              onSelectHashtag={(tag) => {
+                setSearchInitialQuery(`#${tag}`);
+                setRoute('search');
+              }}
+            />
+          )}
+
+          {route === 'short_videos' && (
+            <ShortVideosView
+              posts={posts}
+              onOpenProfile={openProfile}
+              onOpenCreateVideo={() => {
+                setEditingPost(null);
+                setCreatePostOpen(true);
+              }}
+            />
+          )}
+
+          {route === 'communities' && (
+            <CommunitiesView
+              communities={communities}
+              onSelectCommunity={(c) => {
+                setSelectedCommunity(c);
+                setRoute('community_details');
+              }}
+            />
+          )}
+
+          {route === 'community_details' && selectedCommunity && (
+            <CommunityDetailsView
+              community={selectedCommunity}
+              posts={posts}
+              followingIds={followingIds}
+              savedPostIds={savedPostIds}
+              onBack={() => setRoute('communities')}
+              onOpenCreateCommunityPost={(cid) => {
+                setEditingPost(null);
+                setCreatePostDefaultComm(cid);
+                setCreatePostOpen(true);
+              }}
+              onToggleFollow={handleToggleFollow}
+              onToggleSave={handleToggleSave}
+              onOpenProfile={openProfile}
+              onEditPost={(p) => {
+                setEditingPost(p);
+                setCreatePostOpen(true);
+              }}
+              onReportPost={(id) => setReportTarget({ type: 'post', id })}
+              onSelectHashtag={(tag) => {
+                setSearchInitialQuery(`#${tag}`);
+                setRoute('search');
+              }}
+            />
+          )}
+
+          {route === 'messages' && (
+            <MessagesView
+              users={users}
+              initialConversationId={activeConversationId}
+              blockedUserIds={blockedUserIds}
+              onBlockUser={handleToggleBlock}
+              onReportUser={(id) => setReportTarget({ type: 'user', id })}
+            />
+          )}
+
+          {route === 'notifications' && (
+            <NotificationsView
+              notifications={notifications}
+              onOpenProfile={openProfile}
+            />
+          )}
+
+          {route === 'profile' && (
+            <UserProfileView
+              targetUid={selectedProfileUid || profile.uid}
+              allPosts={posts}
+              followingIds={followingIds}
+              savedPostIds={savedPostIds}
+              blockedUserIds={blockedUserIds}
+              onToggleFollow={handleToggleFollow}
+              onToggleSave={handleToggleSave}
+              onEditProfile={() => setRoute('edit_profile')}
+              onOpenFollowersFollowing={(uid, initialTab) => {
+                setSelectedProfileUid(uid);
+                setFollowListTab(initialTab);
+                setRoute('followers_following');
+              }}
+              onMessageUser={openMessageWithUser}
+              onBlockUser={handleToggleBlock}
+              onReportUser={(id) => setReportTarget({ type: 'user', id })}
+              onOpenProfile={openProfile}
+              onEditPost={(p) => {
+                setEditingPost(p);
+                setCreatePostOpen(true);
+              }}
+              onReportPost={(id) => setReportTarget({ type: 'post', id })}
+              onSelectHashtag={(tag) => {
+                setSearchInitialQuery(`#${tag}`);
+                setRoute('search');
+              }}
+            />
+          )}
+
+          {route === 'edit_profile' && (
+            <EditProfileView onBack={() => setRoute('profile')} />
+          )}
+
+          {route === 'followers_following' && (
+            <FollowersFollowingView
+              targetUid={selectedProfileUid || profile.uid}
+              initialTab={followListTab}
+              users={users}
+              myFollowingIds={followingIds}
+              onToggleFollow={handleToggleFollow}
+              onOpenProfile={openProfile}
+              onBack={() => setRoute('profile')}
+            />
+          )}
+
+          {route === 'marketplace' && (
+            <MarketplaceView
+              products={products}
+              onSelectProduct={(pr) => {
+                setSelectedProduct(pr);
+                setRoute('product_details');
+              }}
+            />
+          )}
+
+          {route === 'product_details' && selectedProduct && (
+            <ProductDetailsView
+              product={selectedProduct}
+              onBack={() => setRoute('marketplace')}
+              onContactSeller={async (sellerId) => {
+                const seller = users.find((u) => u.uid === sellerId);
+                if (seller) {
+                  await openMessageWithUser(seller);
+                } else {
+                  setRoute('messages');
+                }
+              }}
+              onOpenProfile={openProfile}
+              onReportProduct={(id) => setReportTarget({ type: 'product', id })}
+            />
+          )}
+
+          {route === 'search' && (
+            <GlobalSearchView
+              initialQuery={searchInitialQuery}
+              posts={posts}
+              users={users}
+              communities={communities}
+              products={products}
+              onOpenProfile={openProfile}
+              onOpenCommunity={(c) => {
+                setSelectedCommunity(c);
+                setRoute('community_details');
+              }}
+              onOpenProduct={(pr) => {
+                setSelectedProduct(pr);
+                setRoute('product_details');
+              }}
+            />
+          )}
+
+          {route === 'settings' && <SettingsView onNavigate={setRoute} />}
+          {route === 'privacy_settings' && (
+            <PrivacySettingsView onBack={() => setRoute('settings')} />
+          )}
+          {route === 'help_support' && (
+            <HelpSupportView onBack={() => setRoute('settings')} />
+          )}
+          {route === 'blocked_users' && (
+            <BlockedUsersView
+              blockedUserIds={blockedUserIds}
+              users={users}
+              onUnblock={handleToggleBlock}
+              onBack={() => setRoute('settings')}
+            />
+          )}
+          {route === 'admin_dashboard' && (
+            <AdminDashboard
+              posts={posts}
+              communities={communities}
+              products={products}
+            />
+          )}
+        </main>
+
+        {/* Right Discovery Rail (Desktop) */}
+        {route !== 'admin_dashboard' && (
+          <aside className="hidden lg:block lg:col-span-3 space-y-5 sticky top-6 self-start">
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                  {t('recommendedAccounts')}
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setRoute('explore')}
+                  className="text-xs font-medium text-violet-600 dark:text-cyan-400 hover:underline"
+                >
+                  {t('navExplore')}
+                </button>
+              </div>
+              <div className="space-y-3">
+                {users
+                  .filter((u) => u.uid !== profile.uid && !blockedUserIds.includes(u.uid))
+                  .slice(0, 4)
+                  .map((u) => {
+                    const isF = followingIds.includes(u.uid);
+                    return (
+                      <div key={u.uid} className="flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openProfile(u.uid)}
+                          className="flex items-center gap-2.5 min-w-0 text-start"
+                        >
+                          <UserAvatar
+                            src={u.photoURL}
+                            name={u.displayName}
+                            sizeClass="w-9 h-9"
+                          />
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                              {u.displayName}
+                            </p>
+                            <p className="text-[11px] text-slate-500 truncate">@{u.username}</p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleFollow(u.uid)}
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 ${
+                            isF
+                              ? 'border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                              : 'bg-violet-600 text-white'
+                          }`}
+                        >
+                          {isF ? t('unfollow') : t('follow')}
+                        </button>
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {/* Quick Shortcuts for Mobile-parity Discovery */}
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-4 space-y-2.5">
+              <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+                {t('popularCommunities')}
+              </h2>
+              {communities.slice(0, 3).map((c) => (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => {
+                    setSelectedCommunity(c);
+                    setRoute('community_details');
+                  }}
+                  className="w-full flex items-center justify-between text-start py-1.5 hover:text-violet-600 dark:hover:text-cyan-400"
+                >
+                  <span className="text-xs font-medium truncate">{c.name}</span>
+                  <span className="text-[11px] text-slate-400 tabular-nums shrink-0">
+                    {c.membersCount}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </aside>
+        )}
+      </div>
+
+      {/* Mobile Bottom Tab Bar (5 Thumb-Zone Tabs) */}
+      <nav className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-[#070B19]/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center">
+        {(
+          [
+            ['feed', Home, t('navHome')],
+            ['explore', Compass, t('navExplore')],
+            ['create_post', PlusSquare, t('navCreate')],
+            ['short_videos', Film, t('navVideos')],
+            ['marketplace', ShoppingBag, t('navMarketplace')],
+          ] as const
+        ).map(([id, Icon, label]) => {
+          const active = route === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                if (id === 'create_post') {
+                  setEditingPost(null);
+                  setCreatePostOpen(true);
+                } else {
+                  setRoute(id);
+                }
+              }}
+              className={`flex flex-col items-center justify-center h-full min-h-[44px] ${
+                active
+                  ? 'text-violet-600 dark:text-cyan-400'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[10px] font-medium mt-0.5 truncate max-w-[64px]">
+                {label}
+              </span>
+            </button>
+          );
+        })}
+      </nav>
+
+      {/* Floating quick access to Profile & Communities on mobile via top/drawer or profile tap */}
+      <div className="lg:hidden fixed bottom-20 end-4 z-30 flex flex-col gap-2">
+        <button
+          type="button"
+          onClick={() => openProfile(profile.uid)}
+          aria-label={t('navProfile')}
+          className="w-11 h-11 rounded-full border-2 border-white dark:border-slate-800 shadow-lg overflow-hidden bg-violet-600 text-white flex items-center justify-center"
+        >
+          {profile.photoURL ? (
+            <UserAvatar src={profile.photoURL} name={profile.displayName} sizeClass="w-11 h-11" />
+          ) : (
+            <UserIcon className="w-5 h-5" />
+          )}
+        </button>
+        <button
+          type="button"
+          onClick={() => setRoute('communities')}
+          aria-label={t('navCommunities')}
+          className="w-11 h-11 rounded-full bg-slate-900 dark:bg-slate-800 text-white shadow-lg flex items-center justify-center"
+        >
+          <Users className="w-4 h-4" />
+        </button>
+      </div>
+
+      {createPostOpen && (
+        <CreatePostModal
+          editingPost={editingPost}
+          communities={communities}
+          defaultCommunityId={createPostDefaultComm}
+          onClose={() => {
+            setCreatePostOpen(false);
+            setEditingPost(null);
+          }}
+          onPublished={() => {}}
+        />
+      )}
+
+      {reportTarget && (
+        <ReportContentModal
+          targetType={reportTarget.type}
+          targetId={reportTarget.id}
+          onClose={() => setReportTarget(null)}
+        />
+      )}
+    </div>
+  );
+};
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <ThemeProvider>
+        <LanguageProvider>
+          <AuthProvider>
+            <VybeShell />
+          </AuthProvider>
+        </LanguageProvider>
+      </ThemeProvider>
+    </ErrorBoundary>
+  );
+}

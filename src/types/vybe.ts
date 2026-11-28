@@ -1,0 +1,242 @@
+export type Language = 'en' | 'ar';
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type ScreenRoute =
+  | 'splash'
+  | 'onboarding'
+  | 'login'
+  | 'signup'
+  | 'forgot_password'
+  | 'feed'
+  | 'explore'
+  | 'short_videos'
+  | 'create_post'
+  | 'communities'
+  | 'community_details'
+  | 'messages'
+  | 'notifications'
+  | 'profile'
+  | 'edit_profile'
+  | 'followers_following'
+  | 'marketplace'
+  | 'product_details'
+  | 'search'
+  | 'settings'
+  | 'privacy_settings'
+  | 'help_support'
+  | 'report_content'
+  | 'blocked_users'
+  | 'admin_dashboard';
+
+export interface NotificationPrefs {
+  follows: boolean;
+  likes: boolean;
+  comments: boolean;
+  mentions: boolean;
+  messages: boolean;
+  community: boolean;
+}
+
+export interface PrivacySettings {
+  privateAccount: boolean;
+  allowMessagesFrom: 'everyone' | 'followers' | 'none';
+  showActivityStatus: boolean;
+  showReadReceipts: boolean;
+  personalizedRecommendations: boolean;
+  safeContentFilter: boolean;
+}
+
+export interface UserPublic {
+  uid: string;
+  username: string;
+  displayName: string;
+  photoURL?: string;
+  coverURL?: string;
+  bio?: string;
+  country?: string;
+  interests?: string[];
+  followersCount: number;
+  followingCount: number;
+  postsCount: number;
+  isVerified: boolean;
+  isSuspended: boolean;
+  isPrivateAccount?: boolean;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface UserPrivate {
+  uid: string;
+  email?: string;
+  blockedUserIds?: string[];
+  savedPostIds?: string[];
+  language: Language;
+  theme: ThemeMode;
+  notificationPrefs?: NotificationPrefs;
+  privacySettings?: PrivacySettings;
+  subscriptionTier: 'free' | 'pro' | 'creator';
+  updatedAt: any;
+}
+
+export type PostType = 'text' | 'image' | 'multi_image' | 'video';
+export type PostPrivacy = 'public' | 'followers' | 'private';
+
+export interface Post {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorPhoto?: string;
+  authorVerified?: boolean;
+  type: PostType;
+  content: string;
+  mediaUrls?: string[];
+  hashtags?: string[];
+  mentions?: string[];
+  communityId?: string;
+  privacy: PostPrivacy;
+  likesCount: number;
+  commentsCount: number;
+  sharesCount: number;
+  isSponsored?: boolean;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface PostComment {
+  id: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorPhoto?: string;
+  content: string;
+  createdAt: any;
+}
+
+export interface FollowRecord {
+  id: string;
+  followerId: string;
+  followingId: string;
+  createdAt: any;
+}
+
+export interface Community {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  category: string;
+  coverUrl?: string;
+  creatorId: string;
+  membersCount: number;
+  isPrivate: boolean;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface CommunityMember {
+  userId: string;
+  displayName?: string;
+  username?: string;
+  photoURL?: string;
+  role: 'owner' | 'moderator' | 'member';
+  joinedAt: any;
+}
+
+export interface ConversationParticipantInfo {
+  displayName: string;
+  username: string;
+  photoURL?: string;
+}
+
+export interface Conversation {
+  id: string;
+  participantIds: string[];
+  participantSummary?: Record<string, ConversationParticipantInfo>;
+  lastMessage: string;
+  lastSenderId?: string;
+  lastMessageAt: any;
+  unreadBy?: string[];
+  createdAt: any;
+}
+
+export interface DirectMessage {
+  id: string;
+  senderId: string;
+  text?: string;
+  imageUrl?: string;
+  read: boolean;
+  createdAt: any;
+}
+
+export type NotificationType = 'follow' | 'like' | 'comment' | 'mention' | 'message' | 'community';
+
+export interface NotificationItem {
+  id: string;
+  recipientId: string;
+  actorId: string;
+  actorName?: string;
+  actorPhoto?: string;
+  type: NotificationType;
+  targetId?: string;
+  message: string;
+  read: boolean;
+  createdAt: any;
+}
+
+export interface MarketplaceProduct {
+  id: string;
+  sellerId: string;
+  sellerName: string;
+  sellerUsername?: string;
+  sellerPhoto?: string;
+  title: string;
+  description: string;
+  price: number;
+  currency: string;
+  category: string;
+  condition: 'new' | 'like_new' | 'used';
+  location?: string;
+  imageUrls?: string[];
+  status: 'active' | 'sold' | 'removed';
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface ReportItem {
+  id: string;
+  reporterId: string;
+  targetType: 'post' | 'user' | 'product' | 'community';
+  targetId: string;
+  reason: string;
+  details?: string;
+  status: 'pending' | 'reviewed' | 'resolved' | 'dismissed';
+  reviewedBy?: string;
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface Advertisement {
+  id: string;
+  sponsorName: string;
+  title: string;
+  body: string;
+  imageUrl?: string;
+  ctaLabel?: string;
+  targetUrl?: string;
+  budget?: number;
+  impressions?: number;
+  status: 'draft' | 'active' | 'paused';
+  createdAt: any;
+  updatedAt: any;
+}
+
+export interface AppSettings {
+  id?: string;
+  maintenanceMode: boolean;
+  allowRegistrations: boolean;
+  monetizationEnabled: boolean;
+  featuredHashtags?: string[];
+  updatedBy?: string;
+  updatedAt: any;
+}

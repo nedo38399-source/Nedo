@@ -1,0 +1,107 @@
+import React, { useState } from 'react';
+import { Bell, CheckCheck, Heart, MessageCircle, UserPlus, Users } from 'lucide-react';
+import { useLanguage } from '../context/LanguageContext';
+import { markAllNotificationsRead, markNotificationRead } from '../services/vybeData';
+import type { NotificationItem, NotificationType } from '../types/vybe';
+import { formatRelativeTime } from '../utils/imageCompressor';
+import { UserAvatar } from './MediaImage';
+
+interface NotificationsViewProps {
+  notifications: NotificationItem[];
+  onOpenProfile: (uid: string) => void;
+}
+
+export const NotificationsView: React.FC<NotificationsViewProps> = ({
+  notifications,
+  onOpenProfile,
+}) => {
+  const { t, language } = useLanguage();
+  const [filter, setFilter] = useState<'all' | NotificationType>('all');
+
+  const filtered =
+    filter === 'all'
+      ? notifications
+      : notifications.filter((n) => n.type === filter);
+
+  const iconForType = (type: NotificationType) => {
+    switch (type) {
+      case 'follow':
+        return <UserPlus className="w-4 h-4 text-blue-600" />;
+      case 'like':
+        return <Heart className="w-4 h-4 text-rose-500" />;
+      case 'comment':
+      case 'mention':
+        return <MessageCircle className="w-4 h-4 text-violet-600" />;
+      case 'community':
+        return <Users className="w-4 h-4 text-cyan-600" />;
+      default:
+        return <Bell className="w-4 h-4 text-slate-500" />;
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+          {t('notificationsTitle')}
+        </h1>
+        <button
+          type="button"
+          onClick={() => markAllNotificationsRead(notifications)}
+          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 min-h-[40px]"
+        >
+          <CheckCheck className="w-4 h-4 text-violet-600 dark:text-cyan-400" />
+          <span>{t('markAllRead')}</span>
+        </button>
+      </div>
+
+      <div className="flex gap-1.5 overflow-x-auto pb-1">
+        {(['all', 'follow', 'like', 'comment', 'message'] as const).map((cat) => (
+          <button
+            key={cat}
+            type="button"
+            onClick={() => setFilter(cat)}
+            className={`px-3.5 py-2 rounded-xl text-xs font-medium capitalize whitespace-nowrap min-h-[38px] ${
+              filter === cat
+                ? 'bg-violet-600 text-white'
+                : 'border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {cat === 'all' ? t('allNotifications') : cat}
+          </button>
+        ))}
+      </div>
+
+      {filtered.length === 0 ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+          <p className="text-sm text-slate-500">{t('noNotifications')}</p>
+        </div>
+      ) : (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
+          {filtered.map((n) => (
+            <button
+              key={n.id}
+              type="button"
+              onClick={async () => {
+                if (!n.read) await markNotificationRead(n.id);
+                onOpenProfile(n.actorId);
+              }}
+              className={`w-full p-4 flex items-center gap-3 text-start transition-colors ${
+                !n.read ? 'bg-violet-50/50 dark:bg-violet-950/20' : ''
+              }`}
+            >
+              <UserAvatar src={n.actorPhoto} name={n.actorName || 'User'} sizeClass="w-10 h-10" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm text-slate-900 dark:text-white">{n.message}</p>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {formatRelativeTime(n.createdAt, language)}
+                </p>
+              </div>
+              <div className="shrink-0">{iconForType(n.type)}</div>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};

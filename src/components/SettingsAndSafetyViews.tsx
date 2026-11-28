@@ -1,0 +1,594 @@
+import React, { useState } from 'react';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Ban,
+  CheckCircle2,
+  ChevronRight,
+  Crown,
+  HelpCircle,
+  Lock,
+  LogOut,
+  ShieldAlert,
+  Trash2,
+} from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { useLanguage } from '../context/LanguageContext';
+import { useTheme } from '../context/ThemeContext';
+import { submitReport, updateUserPrivateSettings } from '../services/vybeData';
+import type { ScreenRoute, UserPublic } from '../types/vybe';
+import { UserAvatar } from './MediaImage';
+import { PWAInstallButton } from './PWAInstallButton';
+
+export const SettingsView: React.FC<{
+  onNavigate: (route: ScreenRoute) => void;
+}> = ({ onNavigate }) => {
+  const { profile, privateData, logout, deleteAccount } = useAuth();
+  const { t, language, setLanguage } = useLanguage();
+  const { theme, setTheme } = useTheme();
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [notifPrefs, setNotifPrefs] = useState(
+    privateData?.notificationPrefs || {
+      follows: true,
+      likes: true,
+      comments: true,
+      mentions: true,
+      messages: true,
+      community: true,
+    }
+  );
+
+  const handleToggleNotif = async (key: keyof typeof notifPrefs) => {
+    const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
+    setNotifPrefs(updated);
+    if (profile) {
+      await updateUserPrivateSettings(profile.uid, { notificationPrefs: updated }).catch(() => {});
+    }
+  };
+
+  return (
+    <div className="space-y-5 max-w-3xl">
+      <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        {t('settingsTitle')}
+      </h1>
+
+      {/* Appearance */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-4">
+        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+          {t('appearance')}
+        </h2>
+        <div className="grid grid-cols-3 gap-2">
+          {(
+            [
+              ['light', t('themeLight')],
+              ['dark', t('themeDark')],
+              ['system', t('themeSystem')],
+            ] as const
+          ).map(([mode, label]) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={async () => {
+                setTheme(mode);
+                if (profile) await updateUserPrivateSettings(profile.uid, { theme: mode }).catch(() => {});
+              }}
+              className={`py-2.5 rounded-xl text-xs font-semibold border transition-colors min-h-[44px] ${
+                theme === mode
+                  ? 'border-violet-600 bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-cyan-300'
+                  : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white pt-2">
+          {t('languageLabel')}
+        </h2>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={async () => {
+              setLanguage('en');
+              if (profile) await updateUserPrivateSettings(profile.uid, { language: 'en' }).catch(() => {});
+            }}
+            className={`py-2.5 rounded-xl text-xs font-semibold border min-h-[44px] ${
+              language === 'en'
+                ? 'border-violet-600 bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            {t('languageEnglish')}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              setLanguage('ar');
+              if (profile) await updateUserPrivateSettings(profile.uid, { language: 'ar' }).catch(() => {});
+            }}
+            className={`py-2.5 rounded-xl text-xs font-semibold border min-h-[44px] ${
+              language === 'ar'
+                ? 'border-violet-600 bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-cyan-300'
+                : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+            }`}
+          >
+            {t('languageArabic')}
+          </button>
+        </div>
+
+        <div className="pt-2">
+          <PWAInstallButton />
+        </div>
+      </section>
+
+      {/* Notification Preferences */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-3">
+        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+          {t('notificationPrefsTitle')}
+        </h2>
+        {(Object.keys(notifPrefs) as Array<keyof typeof notifPrefs>).map((k) => (
+          <label
+            key={k}
+            className="flex items-center justify-between py-2 text-sm text-slate-700 dark:text-slate-200 cursor-pointer"
+          >
+            <span className="capitalize">{k}</span>
+            <input
+              type="checkbox"
+              checked={notifPrefs[k]}
+              onChange={() => handleToggleNotif(k)}
+              className="w-4 h-4 accent-violet-600"
+            />
+          </label>
+        ))}
+      </section>
+
+      {/* Navigation Links */}
+      <section className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
+        <button
+          type="button"
+          onClick={() => onNavigate('privacy_settings')}
+          className="w-full p-4 flex items-center justify-between text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <Lock className="w-4 h-4 text-violet-600 dark:text-cyan-400" />
+            {t('privacySettingsTitle')}
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('blocked_users')}
+          className="w-full p-4 flex items-center justify-between text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <Ban className="w-4 h-4 text-rose-500" />
+            {t('blockedUsersTitle')}
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate('help_support')}
+          className="w-full p-4 flex items-center justify-between text-sm font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-50 dark:hover:bg-slate-900/50"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <HelpCircle className="w-4 h-4 text-blue-600 dark:text-cyan-400" />
+            {t('helpSupportTitle')}
+          </span>
+          <ChevronRight className="w-4 h-4 text-slate-400" />
+        </button>
+      </section>
+
+      {/* Monetization Preview */}
+      <section className="rounded-2xl border border-violet-200 dark:border-violet-900/60 bg-gradient-to-br from-violet-50/70 to-cyan-50/40 dark:from-[#12172E] dark:to-[#0D1426] p-5 space-y-3">
+        <div className="flex items-center gap-2 text-violet-700 dark:text-cyan-300">
+          <Crown className="w-5 h-5" />
+          <h2 className="font-display text-sm font-bold">{t('monetizationPreviewTitle')}</h2>
+        </div>
+        <p className="text-xs text-slate-600 dark:text-slate-300">{t('monetizationPreviewDesc')}</p>
+        <div className="grid sm:grid-cols-3 gap-3 pt-1">
+          {[
+            { name: 'Free', price: '$0/mo', note: 'Core feed, communities, DMs' },
+            { name: 'VYBE Pro', price: '$9/mo', note: 'Verified badge & analytics' },
+            { name: 'Creator Studio', price: '$19/mo', note: 'Sponsored boosts & 0% market fee' },
+          ].map((tier) => (
+            <div
+              key={tier.name}
+              className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-3.5"
+            >
+              <p className="text-xs font-bold text-slate-900 dark:text-white">{tier.name}</p>
+              <p className="mt-1 font-mono text-sm font-bold text-violet-600 dark:text-cyan-400">
+                {tier.price}
+              </p>
+              <p className="mt-1 text-[11px] text-slate-500">{tier.note}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* Account Actions */}
+      <section className="flex flex-wrap items-center justify-between gap-3 pt-2">
+        <button
+          type="button"
+          onClick={logout}
+          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white min-h-[44px]"
+        >
+          <LogOut className="w-4 h-4" />
+          <span>{t('signOut')}</span>
+        </button>
+
+        {!confirmDelete ? (
+          <button
+            type="button"
+            onClick={() => setConfirmDelete(true)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 min-h-[44px]"
+          >
+            <Trash2 className="w-4 h-4" />
+            <span>{t('deleteAccount')}</span>
+          </button>
+        ) : (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-rose-600">{t('deleteAccountConfirm')}</span>
+            <button
+              type="button"
+              onClick={deleteAccount}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+            >
+              {t('confirm')}
+            </button>
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(false)}
+              className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs"
+            >
+              {t('cancel')}
+            </button>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+};
+
+export const PrivacySettingsView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const { profile, privateData } = useAuth();
+  const { t, isRTL } = useLanguage();
+  const BackIcon = isRTL ? ArrowRight : ArrowLeft;
+  const [prefs, setPrefs] = useState(
+    privateData?.privacySettings || {
+      privateAccount: false,
+      allowMessagesFrom: 'everyone' as 'everyone' | 'followers' | 'none',
+      showActivityStatus: true,
+      showReadReceipts: true,
+      personalizedRecommendations: true,
+      safeContentFilter: true,
+    }
+  );
+
+  const savePrefs = async (next: typeof prefs) => {
+    setPrefs(next);
+    if (profile) {
+      await updateUserPrivateSettings(profile.uid, { privacySettings: next }).catch(() => {});
+    }
+  };
+
+  return (
+    <div className="space-y-5 max-w-2xl">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
+      >
+        <BackIcon className="w-4 h-4" />
+        <span>{t('back')}</span>
+      </button>
+      <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        {t('privacySettingsTitle')}
+      </h1>
+
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-4">
+        <label className="flex items-center justify-between text-sm text-slate-800 dark:text-slate-100">
+          <span>{t('privateAccountToggle')}</span>
+          <input
+            type="checkbox"
+            checked={prefs.privateAccount}
+            onChange={() => savePrefs({ ...prefs, privateAccount: !prefs.privateAccount })}
+            className="w-4 h-4 accent-violet-600"
+          />
+        </label>
+        <label className="flex items-center justify-between text-sm text-slate-800 dark:text-slate-100">
+          <span>{t('readReceiptsToggle')}</span>
+          <input
+            type="checkbox"
+            checked={prefs.showReadReceipts}
+            onChange={() => savePrefs({ ...prefs, showReadReceipts: !prefs.showReadReceipts })}
+            className="w-4 h-4 accent-violet-600"
+          />
+        </label>
+        <label className="flex items-center justify-between text-sm text-slate-800 dark:text-slate-100">
+          <span>{t('safeFilterToggle')}</span>
+          <input
+            type="checkbox"
+            checked={prefs.safeContentFilter}
+            onChange={() => savePrefs({ ...prefs, safeContentFilter: !prefs.safeContentFilter })}
+            className="w-4 h-4 accent-violet-600"
+          />
+        </label>
+        <div>
+          <label className="block text-xs font-medium text-slate-600 dark:text-slate-400 mb-1">
+            {t('allowMessagesLabel')}
+          </label>
+          <select
+            value={prefs.allowMessagesFrom}
+            onChange={(e) =>
+              savePrefs({
+                ...prefs,
+                allowMessagesFrom: e.target.value as 'everyone' | 'followers' | 'none',
+              })
+            }
+            className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+          >
+            <option value="everyone">Everyone</option>
+            <option value="followers">Followers Only</option>
+            <option value="none">No One</option>
+          </select>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
+  const { profile } = useAuth();
+  const { t, isRTL } = useLanguage();
+  const BackIcon = isRTL ? ArrowRight : ArrowLeft;
+  const [subject, setSubject] = useState('');
+  const [message, setMessage] = useState('');
+  const [sent, setSent] = useState(false);
+
+  const faqs = [
+    {
+      q: 'How do I verify my email or switch languages?',
+      a: 'Open Settings to switch between English (LTR) and Arabic (RTL) anytime, or check the verification banner at the top of your feed.',
+    },
+    {
+      q: 'How are my direct messages and personal details protected?',
+      a: 'Your email and private settings live in an isolated private collection accessible only to you, and messages are restricted to conversation participants.',
+    },
+    {
+      q: 'How do Marketplace transactions work?',
+      a: 'In version 1, direct checkout is disabled so buyers and sellers coordinate safely through VYBE Direct Messages.',
+    },
+  ];
+
+  return (
+    <div className="space-y-5 max-w-2xl">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
+      >
+        <BackIcon className="w-4 h-4" />
+        <span>{t('back')}</span>
+      </button>
+
+      <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        {t('helpSupportTitle')}
+      </h1>
+
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-4">
+        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+          {t('faqTitle')}
+        </h2>
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {faqs.map((f, i) => (
+            <div key={i} className="py-3">
+              <p className="text-sm font-semibold text-slate-900 dark:text-white">{f.q}</p>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-300">{f.a}</p>
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <form
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (!profile || !subject.trim()) return;
+          await submitReport({
+            reporterId: profile.uid,
+            targetType: 'user',
+            targetId: profile.uid,
+            reason: `Support: ${subject.trim().slice(0, 60)}`,
+            details: message,
+          });
+          setSent(true);
+          setSubject('');
+          setMessage('');
+        }}
+        className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-3"
+      >
+        <h2 className="font-display text-sm font-bold text-slate-900 dark:text-white">
+          {t('supportFormTitle')}
+        </h2>
+        {sent && (
+          <p className="text-xs text-emerald-600 flex items-center gap-1.5">
+            <CheckCircle2 className="w-4 h-4" />
+            <span>{t('reportSubmitted')}</span>
+          </p>
+        )}
+        <input
+          type="text"
+          required
+          value={subject}
+          onChange={(e) => setSubject(e.target.value)}
+          placeholder="Topic"
+          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+        />
+        <textarea
+          rows={3}
+          required
+          value={message}
+          onChange={(e) => setMessage(e.target.value)}
+          placeholder="Describe how we can help..."
+          className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+        />
+        <button
+          type="submit"
+          className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold min-h-[44px]"
+        >
+          {t('submit')}
+        </button>
+      </form>
+    </div>
+  );
+};
+
+export const BlockedUsersView: React.FC<{
+  blockedUserIds: string[];
+  users: UserPublic[];
+  onUnblock: (uid: string) => void;
+  onBack: () => void;
+}> = ({ blockedUserIds, users, onUnblock, onBack }) => {
+  const { t, isRTL } = useLanguage();
+  const BackIcon = isRTL ? ArrowRight : ArrowLeft;
+  const blocked = users.filter((u) => blockedUserIds.includes(u.uid));
+
+  return (
+    <div className="space-y-5 max-w-2xl">
+      <button
+        type="button"
+        onClick={onBack}
+        className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300"
+      >
+        <BackIcon className="w-4 h-4" />
+        <span>{t('back')}</span>
+      </button>
+      <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
+        {t('blockedUsersTitle')}
+      </h1>
+
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
+        {blocked.length === 0 ? (
+          <p className="p-8 text-center text-sm text-slate-500">{t('noBlockedUsers')}</p>
+        ) : (
+          blocked.map((u) => (
+            <div key={u.uid} className="p-4 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <UserAvatar src={u.photoURL} name={u.displayName} />
+                <div>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                    {u.displayName}
+                  </p>
+                  <p className="text-xs text-slate-500">@{u.username}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => onUnblock(u.uid)}
+                className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              >
+                {t('unblockUser')}
+              </button>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
+  );
+};
+
+export const ReportContentModal: React.FC<{
+  targetType: 'post' | 'user' | 'product' | 'community';
+  targetId: string;
+  onClose: () => void;
+}> = ({ targetType, targetId, onClose }) => {
+  const { profile } = useAuth();
+  const { t } = useLanguage();
+  const [reason, setReason] = useState('Spam or misleading');
+  const [details, setDetails] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile) return;
+    setBusy(true);
+    try {
+      await submitReport({
+        reporterId: profile.uid,
+        targetType,
+        targetId,
+        reason,
+        details,
+      });
+      setDone(true);
+      setTimeout(onClose, 1200);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+      <div className="w-full max-w-md rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-6 shadow-xl">
+        <div className="flex items-center gap-2 text-amber-600 mb-3">
+          <ShieldAlert className="w-5 h-5" />
+          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white">
+            {t('reportContentTitle')}
+          </h2>
+        </div>
+
+        {done ? (
+          <p className="text-sm text-emerald-600 py-4">{t('reportSubmitted')}</p>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t('reportReason')}
+              </label>
+              <select
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+              >
+                <option value="Spam or misleading">Spam or misleading</option>
+                <option value="Harassment or hate speech">Harassment or hate speech</option>
+                <option value="Inappropriate content">Inappropriate content</option>
+                <option value="Counterfeit or scam listing">Counterfeit or scam listing</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                {t('reportDetails')}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={600}
+                value={details}
+                onChange={(e) => setDetails(e.target.value)}
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+              >
+                {t('cancel')}
+              </button>
+              <button
+                type="submit"
+                disabled={busy}
+                className="px-4 py-2 rounded-xl bg-amber-600 text-white text-xs font-semibold"
+              >
+                {busy ? t('loading') : t('submit')}
+              </button>
+            </div>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+};

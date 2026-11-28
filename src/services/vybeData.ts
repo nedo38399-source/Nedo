@@ -1,0 +1,1144 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  increment,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../lib/firebase';
+import type {
+  Advertisement,
+  AppSettings,
+  Community,
+  CommunityMember,
+  Conversation,
+  DirectMessage,
+  FollowRecord,
+  MarketplaceProduct,
+  NotificationItem,
+  NotificationType,
+  Post,
+  PostComment,
+  PostPrivacy,
+  PostType,
+  ReportItem,
+  UserPrivate,
+  UserPublic,
+} from '../types/vybe';
+import { extractHashtags, extractMentions } from '../utils/imageCompressor';
+
+function makeId(prefix = 'id'): string {
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+function makeSlug(name: string): string {
+  const clean = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48);
+  return clean.length >= 2 ? clean : `community-${Date.now().toString(36)}`;
+}
+
+// ---------------------------------------------------------------------------
+// Users & Profiles
+// ---------------------------------------------------------------------------
+export async function getUserPublic(uid: string): Promise<UserPublic | null> {
+  const path = `users/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid));
+    return snap.exists() ? ({ uid: snap.id, ...snap.data() } as UserPublic) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function getUserPrivate(uid: string): Promise<UserPrivate | null> {
+  const path = `users/${uid}/private/info`;
+  try {
+    const snap = await getDoc(doc(db, 'users', uid, 'private', 'info'));
+    return snap.exists() ? (snap.data() as UserPrivate) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function listActiveUsers(max = 30): Promise<UserPublic[]> {
+  const path = 'users';
+  try {
+    const q = query(
+      collection(db, 'users'),
+      where('isSuspended', '==', false),
+      limit(max)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ uid: d.id, ...d.data() } as UserPublic));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function updateUserPublicProfile(
+  uid: string,
+  updates: Partial<
+    Pick<
+      UserPublic,
+      | 'username'
+      | 'displayName'
+      | 'photoURL'
+      | 'coverURL'
+      | 'bio'
+      | 'country'
+      | 'interests'
+      | 'isPrivateAccount'
+    >
+  >
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function updateUserPrivateSettings(
+  uid: string,
+  updates: Partial<Omit<UserPrivate, 'uid' | 'subscriptionTier' | 'updatedAt'>>
+): Promise<void> {
+  const path = `users/${uid}/private/info`;
+  try {
+    await updateDoc(doc(db, 'users', uid, 'private', 'info'), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Follows
+// ---------------------------------------------------------------------------
+export async function toggleFollowUser(
+  follower: UserPublic,
+  target: UserPublic,
+  currentlyFollowing: boolean
+): Promise<boolean> {
+  const followId = `${follower.uid}_${target.uid}`;
+  const path = `follows/${followId}`;
+  try {
+    if (currentlyFollowing) {
+      await deleteDoc(doc(db, 'follows', followId));
+      await updateDoc(doc(db, 'users', target.uid), {
+        followersCount: Math.max(0, (target.followersCount || 0) - 1),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'users', follower.uid), {
+        followingCount: Math.max(0, (follower.followingCount || 0) - 1),
+        updatedAt: serverTimestamp(),
+      });
+      return false;
+    } else {
+      await setDoc(doc(db, 'follows', followId), {
+        followerId: follower.uid,
+        followingId: target.uid,
+        createdAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'users', target.uid), {
+        followersCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'users', follower.uid), {
+        followingCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      await createNotification({
+        recipientId: target.uid,
+        actor: follower,
+        type: 'follow',
+        targetId: follower.uid,
+        message: `${follower.displayName} started following you.`,
+      });
+      return true;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function getFollowingIds(uid: string): Promise<string[]> {
+  const path = 'follows';
+  try {
+    const q = query(
+      collection(db, 'follows'),
+      where('followerId', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => (d.data() as FollowRecord).followingId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function getFollowerIds(uid: string): Promise<string[]> {
+  const path = 'follows';
+  try {
+    const q = query(
+      collection(db, 'follows'),
+      where('followingId', '==', uid),
+      limit(100)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => (d.data() as FollowRecord).followerId);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Posts, Likes & Comments
+// ---------------------------------------------------------------------------
+export function subscribePublicPosts(
+  onData: (posts: Post[]) => void,
+  max = 40
+): () => void {
+  const path = 'posts';
+  const q = query(
+    collection(db, 'posts'),
+    where('privacy', '==', 'public'),
+    orderBy('createdAt', 'desc'),
+    limit(max)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function fetchUserPosts(uid: string, max = 30): Promise<Post[]> {
+  const path = 'posts';
+  try {
+    const q = query(
+      collection(db, 'posts'),
+      where('authorId', '==', uid),
+      orderBy('createdAt', 'desc'),
+      limit(max)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function createPost(params: {
+  author: UserPublic;
+  type: PostType;
+  content: string;
+  mediaUrls?: string[];
+  privacy: PostPrivacy;
+  communityId?: string;
+}): Promise<string> {
+  const postId = makeId('post');
+  const path = `posts/${postId}`;
+  const hashtags = extractHashtags(params.content);
+  const mentions = extractMentions(params.content);
+  try {
+    const payload: Record<string, unknown> = {
+      authorId: params.author.uid,
+      authorName: params.author.displayName,
+      authorUsername: params.author.username,
+      authorVerified: Boolean(params.author.isVerified),
+      type: params.type,
+      content: params.content.slice(0, 2000),
+      mediaUrls: (params.mediaUrls || []).slice(0, 6),
+      hashtags,
+      mentions,
+      privacy: params.privacy,
+      likesCount: 0,
+      commentsCount: 0,
+      sharesCount: 0,
+      isSponsored: false,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.author.photoURL) payload.authorPhoto = params.author.photoURL;
+    if (params.communityId) payload.communityId = params.communityId;
+
+    await setDoc(doc(db, 'posts', postId), payload);
+    await updateDoc(doc(db, 'users', params.author.uid), {
+      postsCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    return postId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePost(
+  postId: string,
+  updates: { content: string; privacy: PostPrivacy; mediaUrls?: string[] }
+): Promise<void> {
+  const path = `posts/${postId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      content: updates.content.slice(0, 2000),
+      hashtags: extractHashtags(updates.content),
+      mentions: extractMentions(updates.content),
+      privacy: updates.privacy,
+      updatedAt: serverTimestamp(),
+    };
+    if (updates.mediaUrls) payload.mediaUrls = updates.mediaUrls.slice(0, 6);
+    await updateDoc(doc(db, 'posts', postId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePost(postId: string, authorId: string, currentUserId: string): Promise<void> {
+  const path = `posts/${postId}`;
+  try {
+    await deleteDoc(doc(db, 'posts', postId));
+    if (authorId === currentUserId) {
+      const userSnap = await getDoc(doc(db, 'users', authorId));
+      const count = userSnap.exists() ? (userSnap.data().postsCount || 0) : 0;
+      await updateDoc(doc(db, 'users', authorId), {
+        postsCount: Math.max(0, count - 1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function checkPostLiked(postId: string, uid: string): Promise<boolean> {
+  const path = `posts/${postId}/likes/${uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'posts', postId, 'likes', uid));
+    return snap.exists();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
+export async function togglePostLike(
+  post: Post,
+  actor: UserPublic,
+  currentlyLiked: boolean
+): Promise<boolean> {
+  const path = `posts/${post.id}/likes/${actor.uid}`;
+  try {
+    if (currentlyLiked) {
+      await deleteDoc(doc(db, 'posts', post.id, 'likes', actor.uid));
+      await updateDoc(doc(db, 'posts', post.id), {
+        likesCount: Math.max(0, (post.likesCount || 0) - 1),
+        updatedAt: serverTimestamp(),
+      });
+      return false;
+    } else {
+      await setDoc(doc(db, 'posts', post.id, 'likes', actor.uid), {
+        userId: actor.uid,
+        createdAt: serverTimestamp(),
+      });
+      await updateDoc(doc(db, 'posts', post.id), {
+        likesCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      if (post.authorId !== actor.uid) {
+        await createNotification({
+          recipientId: post.authorId,
+          actor,
+          type: 'like',
+          targetId: post.id,
+          message: `${actor.displayName} liked your post.`,
+        });
+      }
+      return true;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function incrementPostShare(postId: string): Promise<void> {
+  const path = `posts/${postId}`;
+  try {
+    await updateDoc(doc(db, 'posts', postId), {
+      sharesCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function fetchPostComments(postId: string): Promise<PostComment[]> {
+  const path = `posts/${postId}/comments`;
+  try {
+    const q = query(
+      collection(db, 'posts', postId, 'comments'),
+      orderBy('createdAt', 'asc'),
+      limit(50)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function addPostComment(
+  post: Post,
+  actor: UserPublic,
+  content: string
+): Promise<void> {
+  const commentId = makeId('cmt');
+  const path = `posts/${post.id}/comments/${commentId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      authorId: actor.uid,
+      authorName: actor.displayName,
+      authorUsername: actor.username,
+      content: content.trim().slice(0, 800),
+      createdAt: serverTimestamp(),
+    };
+    if (actor.photoURL) payload.authorPhoto = actor.photoURL;
+    await setDoc(doc(db, 'posts', post.id, 'comments', commentId), payload);
+    await updateDoc(doc(db, 'posts', post.id), {
+      commentsCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    if (post.authorId !== actor.uid) {
+      await createNotification({
+        recipientId: post.authorId,
+        actor,
+        type: 'comment',
+        targetId: post.id,
+        message: `${actor.displayName} commented: "${content.trim().slice(0, 60)}"`,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Communities
+// ---------------------------------------------------------------------------
+export function subscribeCommunities(onData: (list: Community[]) => void): () => void {
+  const path = 'communities';
+  const q = query(
+    collection(db, 'communities'),
+    where('isPrivate', '==', false),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Community)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createCommunity(params: {
+  creator: UserPublic;
+  name: string;
+  description: string;
+  category: string;
+  isPrivate: boolean;
+  coverUrl?: string;
+}): Promise<string> {
+  const communityId = makeId('comm');
+  const path = `communities/${communityId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      name: params.name.trim().slice(0, 60),
+      slug: `${makeSlug(params.name)}-${Math.random().toString(36).slice(2, 5)}`,
+      description: params.description.trim().slice(0, 500),
+      category: params.category.trim().slice(0, 40),
+      creatorId: params.creator.uid,
+      membersCount: 1,
+      isPrivate: params.isPrivate,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.coverUrl) payload.coverUrl = params.coverUrl;
+    await setDoc(doc(db, 'communities', communityId), payload);
+
+    const memberPayload: Record<string, unknown> = {
+      userId: params.creator.uid,
+      displayName: params.creator.displayName,
+      username: params.creator.username,
+      role: 'owner',
+      joinedAt: serverTimestamp(),
+    };
+    if (params.creator.photoURL) memberPayload.photoURL = params.creator.photoURL;
+    await setDoc(doc(db, 'communities', communityId, 'members', params.creator.uid), memberPayload);
+    return communityId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function fetchCommunityMembers(communityId: string): Promise<CommunityMember[]> {
+  const path = `communities/${communityId}/members`;
+  try {
+    const snap = await getDocs(query(collection(db, 'communities', communityId, 'members'), limit(50)));
+    return snap.docs.map((d) => d.data() as CommunityMember);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function toggleCommunityMembership(
+  community: Community,
+  user: UserPublic,
+  isMember: boolean
+): Promise<boolean> {
+  const path = `communities/${community.id}/members/${user.uid}`;
+  try {
+    if (isMember) {
+      await deleteDoc(doc(db, 'communities', community.id, 'members', user.uid));
+      await updateDoc(doc(db, 'communities', community.id), {
+        membersCount: Math.max(0, (community.membersCount || 1) - 1),
+        updatedAt: serverTimestamp(),
+      });
+      return false;
+    } else {
+      const payload: Record<string, unknown> = {
+        userId: user.uid,
+        displayName: user.displayName,
+        username: user.username,
+        role: 'member',
+        joinedAt: serverTimestamp(),
+      };
+      if (user.photoURL) payload.photoURL = user.photoURL;
+      await setDoc(doc(db, 'communities', community.id, 'members', user.uid), payload);
+      await updateDoc(doc(db, 'communities', community.id), {
+        membersCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function setCommunityMemberRole(
+  communityId: string,
+  targetUserId: string,
+  role: 'moderator' | 'member'
+): Promise<void> {
+  const path = `communities/${communityId}/members/${targetUserId}`;
+  try {
+    await updateDoc(doc(db, 'communities', communityId, 'members', targetUserId), { role });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Direct Messaging
+// ---------------------------------------------------------------------------
+export function getConversationId(uidA: string, uidB: string): string {
+  return [uidA, uidB].sort().join('_');
+}
+
+export function subscribeConversations(
+  uid: string,
+  onData: (items: Conversation[]) => void
+): () => void {
+  const path = 'conversations';
+  const q = query(
+    collection(db, 'conversations'),
+    where('participantIds', 'array-contains', uid),
+    orderBy('lastMessageAt', 'desc'),
+    limit(30)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Conversation)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export function subscribeConversationMessages(
+  conversationId: string,
+  onData: (msgs: DirectMessage[]) => void
+): () => void {
+  const path = `conversations/${conversationId}/messages`;
+  const q = query(
+    collection(db, 'conversations', conversationId, 'messages'),
+    orderBy('createdAt', 'asc'),
+    limit(80)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DirectMessage)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function startOrOpenConversation(
+  me: UserPublic,
+  other: UserPublic
+): Promise<string> {
+  const convId = getConversationId(me.uid, other.uid);
+  const path = `conversations/${convId}`;
+  try {
+    const ref = doc(db, 'conversations', convId);
+    const snap = await getDoc(ref);
+    if (!snap.exists()) {
+      await setDoc(ref, {
+        participantIds: [me.uid, other.uid].sort(),
+        participantSummary: {
+          [me.uid]: {
+            displayName: me.displayName,
+            username: me.username,
+            photoURL: me.photoURL || '',
+          },
+          [other.uid]: {
+            displayName: other.displayName,
+            username: other.username,
+            photoURL: other.photoURL || '',
+          },
+        },
+        lastMessage: '',
+        lastSenderId: me.uid,
+        unreadBy: [],
+        lastMessageAt: serverTimestamp(),
+        createdAt: serverTimestamp(),
+      });
+    }
+    return convId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function sendDirectMessage(params: {
+  conversation: Conversation;
+  sender: UserPublic;
+  text?: string;
+  imageUrl?: string;
+}): Promise<void> {
+  const msgId = makeId('msg');
+  const path = `conversations/${params.conversation.id}/messages/${msgId}`;
+  const otherUid = params.conversation.participantIds.find((id) => id !== params.sender.uid) || '';
+  try {
+    const msgPayload: Record<string, unknown> = {
+      senderId: params.sender.uid,
+      read: false,
+      createdAt: serverTimestamp(),
+    };
+    if (params.text?.trim()) msgPayload.text = params.text.trim().slice(0, 2000);
+    if (params.imageUrl) msgPayload.imageUrl = params.imageUrl;
+
+    await setDoc(doc(db, 'conversations', params.conversation.id, 'messages', msgId), msgPayload);
+
+    const previewText = params.text?.trim()
+      ? params.text.trim().slice(0, 120)
+      : 'Photo';
+
+    await updateDoc(doc(db, 'conversations', params.conversation.id), {
+      lastMessage: previewText,
+      lastSenderId: params.sender.uid,
+      lastMessageAt: serverTimestamp(),
+      unreadBy: otherUid ? [otherUid] : [],
+    });
+
+    if (otherUid) {
+      await createNotification({
+        recipientId: otherUid,
+        actor: params.sender,
+        type: 'message',
+        targetId: params.conversation.id,
+        message: `${params.sender.displayName}: ${previewText}`,
+      });
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function markConversationRead(
+  conversation: Conversation,
+  myUid: string,
+  messages: DirectMessage[]
+): Promise<void> {
+  try {
+    if (conversation.unreadBy?.includes(myUid)) {
+      await updateDoc(doc(db, 'conversations', conversation.id), {
+        unreadBy: conversation.unreadBy.filter((id) => id !== myUid),
+      });
+    }
+    const unreadIncoming = messages.filter((m) => m.senderId !== myUid && !m.read);
+    if (unreadIncoming.length > 0) {
+      const batch = writeBatch(db);
+      unreadIncoming.slice(0, 20).forEach((m) => {
+        batch.update(doc(db, 'conversations', conversation.id, 'messages', m.id), {
+          read: true,
+        });
+      });
+      await batch.commit();
+    }
+  } catch (err) {
+    console.warn('Mark read skipped:', err);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+export async function createNotification(params: {
+  recipientId: string;
+  actor: UserPublic;
+  type: NotificationType;
+  targetId?: string;
+  message: string;
+}): Promise<void> {
+  if (params.recipientId === params.actor.uid) return;
+  const notifId = makeId('notif');
+  const path = `notifications/${notifId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      recipientId: params.recipientId,
+      actorId: params.actor.uid,
+      actorName: params.actor.displayName,
+      type: params.type,
+      message: params.message.slice(0, 240),
+      read: false,
+      createdAt: serverTimestamp(),
+    };
+    if (params.actor.photoURL) payload.actorPhoto = params.actor.photoURL;
+    if (params.targetId) payload.targetId = params.targetId;
+    await setDoc(doc(db, 'notifications', notifId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeNotifications(
+  uid: string,
+  onData: (items: NotificationItem[]) => void
+): () => void {
+  const path = 'notifications';
+  const q = query(
+    collection(db, 'notifications'),
+    where('recipientId', '==', uid),
+    orderBy('createdAt', 'desc'),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as NotificationItem)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function markNotificationRead(notificationId: string): Promise<void> {
+  const path = `notifications/${notificationId}`;
+  try {
+    await updateDoc(doc(db, 'notifications', notificationId), { read: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function markAllNotificationsRead(items: NotificationItem[]): Promise<void> {
+  const unread = items.filter((n) => !n.read);
+  if (unread.length === 0) return;
+  try {
+    const batch = writeBatch(db);
+    unread.slice(0, 40).forEach((n) => {
+      batch.update(doc(db, 'notifications', n.id), { read: true });
+    });
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, 'notifications');
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Marketplace
+// ---------------------------------------------------------------------------
+export function subscribeMarketplaceProducts(
+  onData: (items: MarketplaceProduct[]) => void
+): () => void {
+  const path = 'marketplace_products';
+  const q = query(
+    collection(db, 'marketplace_products'),
+    where('status', '==', 'active'),
+    orderBy('createdAt', 'desc'),
+    limit(40)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MarketplaceProduct)));
+    },
+    (err) => {
+      handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function createMarketplaceProduct(params: {
+  seller: UserPublic;
+  title: string;
+  description: string;
+  price: number;
+  category: string;
+  condition: 'new' | 'like_new' | 'used';
+  location?: string;
+  imageUrls?: string[];
+}): Promise<string> {
+  const productId = makeId('prod');
+  const path = `marketplace_products/${productId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      sellerId: params.seller.uid,
+      sellerName: params.seller.displayName,
+      sellerUsername: params.seller.username,
+      title: params.title.trim().slice(0, 100),
+      description: params.description.trim().slice(0, 1500),
+      price: Math.max(0, Number(params.price) || 0),
+      currency: 'USD',
+      category: params.category.trim().slice(0, 40),
+      condition: params.condition,
+      location: (params.location || params.seller.country || 'Global').slice(0, 80),
+      imageUrls: (params.imageUrls || []).slice(0, 5),
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.seller.photoURL) payload.sellerPhoto = params.seller.photoURL;
+    await setDoc(doc(db, 'marketplace_products', productId), payload);
+    return productId;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function updateMarketplaceProductStatus(
+  productId: string,
+  status: 'active' | 'sold' | 'removed'
+): Promise<void> {
+  const path = `marketplace_products/${productId}`;
+  try {
+    await updateDoc(doc(db, 'marketplace_products', productId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Reports & Moderation & Ads & Settings
+// ---------------------------------------------------------------------------
+export async function submitReport(params: {
+  reporterId: string;
+  targetType: 'post' | 'user' | 'product' | 'community';
+  targetId: string;
+  reason: string;
+  details?: string;
+}): Promise<void> {
+  const reportId = makeId('rep');
+  const path = `reports/${reportId}`;
+  try {
+    await setDoc(doc(db, 'reports', reportId), {
+      reporterId: params.reporterId,
+      targetType: params.targetType,
+      targetId: params.targetId,
+      reason: params.reason.slice(0, 80),
+      details: (params.details || '').slice(0, 600),
+      status: 'pending',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function listActiveAds(): Promise<Advertisement[]> {
+  const path = 'advertisements';
+  try {
+    const q = query(
+      collection(db, 'advertisements'),
+      where('status', '==', 'active'),
+      limit(5)
+    );
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Advertisement));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+// Admin Operations
+export async function adminListAllUsers(): Promise<UserPublic[]> {
+  const path = 'users';
+  try {
+    const snap = await getDocs(query(collection(db, 'users'), limit(100)));
+    return snap.docs.map((d) => ({ uid: d.id, ...d.data() } as UserPublic));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminUpdateUserModeration(
+  uid: string,
+  updates: { isSuspended?: boolean; isVerified?: boolean }
+): Promise<void> {
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      ...updates,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminListReports(): Promise<ReportItem[]> {
+  const path = 'reports';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'reports'), orderBy('createdAt', 'desc'), limit(60))
+    );
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ReportItem));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminResolveReport(
+  reportId: string,
+  status: 'resolved' | 'dismissed',
+  reviewerId: string
+): Promise<void> {
+  const path = `reports/${reportId}`;
+  try {
+    await updateDoc(doc(db, 'reports', reportId), {
+      status,
+      reviewedBy: reviewerId,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminListAds(): Promise<Advertisement[]> {
+  const path = 'advertisements';
+  try {
+    const snap = await getDocs(query(collection(db, 'advertisements'), limit(30)));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Advertisement));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+  }
+}
+
+export async function adminCreateAd(params: {
+  sponsorName: string;
+  title: string;
+  body: string;
+  ctaLabel: string;
+  targetUrl: string;
+  budget: number;
+  imageUrl?: string;
+}): Promise<void> {
+  const adId = makeId('ad');
+  const path = `advertisements/${adId}`;
+  try {
+    const payload: Record<string, unknown> = {
+      sponsorName: params.sponsorName.trim().slice(0, 80),
+      title: params.title.trim().slice(0, 120),
+      body: params.body.trim().slice(0, 500),
+      ctaLabel: params.ctaLabel.trim().slice(0, 30),
+      targetUrl: params.targetUrl.trim().slice(0, 300),
+      budget: Math.max(0, Number(params.budget) || 0),
+      impressions: 0,
+      status: 'active',
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    if (params.imageUrl) payload.imageUrl = params.imageUrl;
+    await setDoc(doc(db, 'advertisements', adId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, path);
+  }
+}
+
+export async function adminToggleAdStatus(
+  adId: string,
+  status: 'active' | 'paused'
+): Promise<void> {
+  const path = `advertisements/${adId}`;
+  try {
+    await updateDoc(doc(db, 'advertisements', adId), {
+      status,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function getGlobalAppSettings(): Promise<AppSettings | null> {
+  const path = 'app_settings/global';
+  try {
+    const snap = await getDoc(doc(db, 'app_settings', 'global'));
+    return snap.exists() ? ({ id: snap.id, ...snap.data() } as AppSettings) : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function adminSaveAppSettings(
+  settings: Omit<AppSettings, 'id' | 'updatedAt'>,
+  adminUid: string
+): Promise<void> {
+  const path = 'app_settings/global';
+  try {
+    await setDoc(doc(db, 'app_settings', 'global'), {
+      ...settings,
+      updatedBy: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Idempotent Starter Content Seeding (First-Run Experience)
+// ---------------------------------------------------------------------------
+export async function seedInitialContentIfEmpty(user: UserPublic): Promise<void> {
+  try {
+    const existingPosts = await getDocs(
+      query(collection(db, 'posts'), where('privacy', '==', 'public'), limit(1))
+    );
+    if (!existingPosts.empty) return;
+
+    await createPost({
+      author: user,
+      type: 'image',
+      content:
+        'Morning light across the studio courtyard. Exploring how quiet concrete and timber spaces shape daily focus. #architecture #design #minimalism',
+      mediaUrls: ['/src/assets/images/vybe_post_architecture_1795801853772.jpg'],
+      privacy: 'public',
+    });
+
+    await createPost({
+      author: user,
+      type: 'image',
+      content:
+        'Late afternoon synth session — sketching ambient textures and warm analog basslines for the upcoming creative pack. #music #synth #creators',
+      mediaUrls: ['/src/assets/images/vybe_post_music_studio_1795801853575.jpg'],
+      privacy: 'public',
+    });
+
+    await createPost({
+      author: user,
+      type: 'video',
+      content:
+        '60-second studio reel: collaborative sprint with creators across design, audio, and code on VYBE. #vybe #shortform #creative',
+      mediaUrls: ['https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4'],
+      privacy: 'public',
+    });
+
+    const existingComms = await getDocs(
+      query(collection(db, 'communities'), where('isPrivate', '==', false), limit(1))
+    );
+    if (existingComms.empty) {
+      await createCommunity({
+        creator: user,
+        name: 'Global Creators Collective',
+        description: 'A welcoming space for visual designers, filmmakers, musicians, and indie builders sharing works-in-progress.',
+        category: 'Design & Art',
+        isPrivate: false,
+        coverUrl: '/src/assets/images/vybe_hero_community_1795801852626.jpg',
+      });
+      await createCommunity({
+        creator: user,
+        name: 'Audio & Synth Lab',
+        description: 'Hardware synthesizers, field recording techniques, sound design tips, and weekly stem challenges.',
+        category: 'Music',
+        isPrivate: false,
+        coverUrl: '/src/assets/images/vybe_post_music_studio_1795801853575.jpg',
+      });
+    }
+
+    const existingProducts = await getDocs(
+      query(collection(db, 'marketplace_products'), where('status', '==', 'active'), limit(1))
+    );
+    if (existingProducts.empty) {
+      await createMarketplaceProduct({
+        seller: user,
+        title: 'Studio Wireless Reference Headphones',
+        description: 'Matte charcoal closed-back wireless reference headphones with USB-C lossless audio and 40-hour battery life. Barely used in studio.',
+        price: 240,
+        category: 'Audio Gear',
+        condition: 'like_new',
+        location: user.country || 'London',
+        imageUrls: ['/src/assets/images/vybe_product_headphones_1795801853618.jpg'],
+      });
+      await createMarketplaceProduct({
+        seller: user,
+        title: 'Classic Rangefinder 35mm Film Camera',
+        description: 'Mechanical silver and black rangefinder body with crisp 35mm f/2 lens. Clean viewfinder, recently CLA serviced.',
+        price: 1450,
+        category: 'Photography',
+        condition: 'used',
+        location: user.country || 'Dubai',
+        imageUrls: ['/src/assets/images/vybe_product_camera_1795801854736.jpg'],
+      });
+    }
+  } catch (err) {
+    console.warn('Starter seed skipped:', err);
+  }
+}
