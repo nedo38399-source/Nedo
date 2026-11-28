@@ -1,41 +1,16 @@
-# VYBE — Android & iOS Mobile Build Guide
+# VYBE — Android & iOS Mobile Build Path Clarification
 
-VYBE runs natively as an installable **PWA** on Android Chrome and iOS Safari out of the box (`manifest` + service worker + `apple-touch-icon.png`). To publish binary builds to Google Play Store and Apple App Store, wrap the built `dist/` bundle using **Capacitor**:
+## Intended Native Mobile Build Path: Flutter (`/flutter_app`)
+The intended and primary native mobile codebase for **VYBE** (Android & iOS) is the **Flutter application inside `/flutter_app`**.
+- Refer to **`MOBILE_SETUP_GUIDE.md`** for Flutter SDK setup, `flutterfire configure`, `google-services.json`, `GoogleService-Info.plist`, and native Android/iOS build commands (`flutter build appbundle --release`, `flutter build ipa --release`).
+- Native mobile credentials in `flutter_app/lib/firebase_options.dart` intentionally remain placeholders (`REPLACE_WITH_ANDROID_APP_ID`, `REPLACE_WITH_IOS_APP_ID`, `REPLACE_VIA_FLUTTERFIRE_CONFIGURE`) until you run `flutterfire configure` against Firebase project `gen-lang-client-0618182643`.
 
-## 1. Initialize Capacitor
-```bash
-npm run build
-npm install @capacitor/core @capacitor/cli
-npx cap init VYBE com.vybe.social --web-dir dist
-```
+---
 
-## 2. Android Build Instructions
-1. Install Android platform and sync web assets:
-   ```bash
-   npm install @capacitor/android
-   npx cap add android
-   npx cap sync android
-   ```
-2. Add your `google-services.json` from Firebase Console into `android/app/google-services.json`.
-3. Open in Android Studio:
-   ```bash
-   npx cap open android
-   ```
-4. Build release APK/AAB via **Build -> Generate Signed Bundle / APK** or CLI:
-   ```bash
-   cd android && ./gradlew bundleRelease
-   ```
+## Web PWA & Optional Capacitor Alternative
+The root Vite/React application serves **Web + installable PWA** (`manifest` + service worker + `apple-touch-icon.png`) out of the box. Capacitor packages are **not** installed in `package.json`.
 
-## 3. iOS Build Instructions (macOS + Xcode)
-1. Install iOS platform and sync web assets:
-   ```bash
-   npm install @capacitor/ios
-   npx cap add ios
-   npx cap sync ios
-   ```
-2. Add `GoogleService-Info.plist` from Firebase Console to `ios/App/App/`.
-3. Open in Xcode:
-   ```bash
-   npx cap open ios
-   ```
-4. Select your Team & Signing Certificate under **Signing & Capabilities**, enable **Push Notifications** and **Sign in with Apple**, then run **Product -> Archive** for App Store Connect.
+Only if you deliberately prefer a WebView wrapper around `dist/` instead of `/flutter_app`:
+1. `npm run build`
+2. `npm install @capacitor/core @capacitor/cli && npx cap init VYBE com.vybe.social --web-dir dist`
+3. Add `@capacitor/android` / `@capacitor/ios`, place `google-services.json` / `GoogleService-Info.plist`, and run `npx cap sync`.

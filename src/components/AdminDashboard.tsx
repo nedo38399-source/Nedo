@@ -160,8 +160,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (!isAdmin) return;
     setError('');
     try {
+      const canReadUsers = isSuperAdmin || hasPermission('manage_users');
       const [uList, rList, vList, apList, aList, logList, staffList, appCfg] = await Promise.all([
-        adminListAllUsers().catch(() => []),
+        canReadUsers ? adminListAllUsers().catch(() => []) : Promise.resolve([]),
         hasPermission('moderate_reports') ? adminListReports().catch(() => []) : Promise.resolve([]),
         hasPermission('review_verifications')
           ? adminListVerificationRequests().catch(() => [])
@@ -171,7 +172,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         hasPermission('view_audit_logs')
           ? adminListAuditLogs(80).catch(() => [])
           : Promise.resolve([]),
-        adminListStaffRoles().catch(() => []),
+        canReadUsers ? adminListStaffRoles().catch(() => []) : Promise.resolve([]),
         getGlobalAppSettings(),
       ]);
       setUsers(uList);

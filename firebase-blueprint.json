@@ -6,7 +6,7 @@
       "type": "object",
       "properties": {
         "superAdminUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "setupMethod": { "type": "string", "enum": ["initial_claim", "env_configured"] },
+        "setupMethod": { "type": "string", "enum": ["owner_provisioned", "admin_sdk"] },
         "claimedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["superAdminUid", "setupMethod", "claimedAt"]

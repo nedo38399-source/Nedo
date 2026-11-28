@@ -82,8 +82,3 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return true;
   }
 }
-
-export const CONFIGURED_SUPER_ADMIN_UID = (
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_SUPER_ADMIN_UID) ||
-  ''
-).trim();

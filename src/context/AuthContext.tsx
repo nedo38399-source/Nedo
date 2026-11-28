@@ -16,14 +16,12 @@ import {
   doc,
   getDoc,
   onSnapshot,
-  runTransaction,
   serverTimestamp,
   setDoc,
 } from 'firebase/firestore';
 import {
   appleProvider,
   auth,
-  CONFIGURED_SUPER_ADMIN_UID,
   db,
   googleProvider,
   handleFirestoreError,
@@ -52,8 +50,8 @@ interface AuthContextValue {
   hasPermission: (perm: AdminPermission) => boolean;
   systemAuthority: SystemAuthority | null;
   authorityLoaded: boolean;
-  canClaimSuperAdmin: boolean;
-  claimSuperAdmin: () => Promise<void>;
+  needsSuperAdminProfileSync: boolean;
+  syncSuperAdminProfile: () => Promise<void>;
   isAuthReady: boolean;
   authError: string | null;
   clearAuthError: () => void;
@@ -322,70 +320,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [isSuperAdmin, adminPermissions]
   );
 
-  const canClaimSuperAdmin = useMemo(() => {
-    if (!firebaseUser || !authorityLoaded || systemAuthority !== null) return false;
+  const needsSuperAdminProfileSync = useMemo(() => {
+    if (!firebaseUser || !authorityLoaded || !systemAuthority) return false;
     if (!firebaseUser.emailVerified) return false;
-    if (CONFIGURED_SUPER_ADMIN_UID && CONFIGURED_SUPER_ADMIN_UID !== firebaseUser.uid) {
-      return false;
-    }
-    return true;
-  }, [firebaseUser, authorityLoaded, systemAuthority]);
+    return systemAuthority.superAdminUid === firebaseUser.uid && adminRecord === null;
+  }, [firebaseUser, authorityLoaded, systemAuthority, adminRecord]);
 
-  const claimSuperAdmin = useCallback(async () => {
+  const syncSuperAdminProfile = useCallback(async () => {
     const user = auth.currentUser;
     if (!user) throw new Error('Authentication required.');
     await user.reload();
     if (!user.emailVerified) {
-      throw new Error('Please verify your email address before claiming Super Admin authority.');
+      throw new Error('Verified email is required for Super Admin operations.');
     }
-    if (CONFIGURED_SUPER_ADMIN_UID && CONFIGURED_SUPER_ADMIN_UID !== user.uid) {
-      throw new Error('Your account UID does not match VITE_SUPER_ADMIN_UID.');
+    if (!systemAuthority || systemAuthority.superAdminUid !== user.uid) {
+      throw new Error('Super Admin authority is not bound to this account in /system/authority.');
     }
 
-    const authorityRef = doc(db, 'system', 'authority');
     const adminRef = doc(db, 'admins', user.uid);
-    const setupMethod: SystemAuthority['setupMethod'] = CONFIGURED_SUPER_ADMIN_UID
-      ? 'env_configured'
-      : 'initial_claim';
-
     try {
-      await runTransaction(db, async (tx) => {
-        const authSnap = await tx.get(authorityRef);
-        if (authSnap.exists()) {
-          throw new Error('Super Admin authority has already been claimed.');
-        }
-        tx.set(authorityRef, {
-          superAdminUid: user.uid,
-          setupMethod,
-          claimedAt: serverTimestamp(),
-        });
-        tx.set(adminRef, {
-          uid: user.uid,
-          role: 'super_admin',
-          permissions: ALL_ADMIN_PERMISSIONS,
-          grantedBy: user.uid,
-          displayName: (profile?.displayName || user.displayName || 'Super Admin').slice(0, 60),
-          username: (profile?.username || 'super_admin').slice(0, 30),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      await setDoc(adminRef, {
+        uid: user.uid,
+        role: 'super_admin',
+        permissions: ALL_ADMIN_PERMISSIONS,
+        grantedBy: user.uid,
+        displayName: (profile?.displayName || user.displayName || 'Super Admin').slice(0, 60),
+        username: (profile?.username || 'super_admin').slice(0, 30),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
       });
 
-      const auditRef = doc(db, 'audit_logs', `log_${Date.now()}_claim`);
-      await setDoc(auditRef, {
+      await setDoc(doc(db, 'audit_logs', `log_${Date.now()}_sync`), {
         actorId: user.uid,
         actorName: (profile?.displayName || user.displayName || 'Super Admin').slice(0, 60),
         actorRole: 'super_admin',
-        action: 'claim_super_admin',
+        action: 'sync_super_admin_record',
         targetType: 'role',
         targetId: user.uid,
-        summary: `Initialized Super Admin authority via ${setupMethod}`,
+        summary: 'Synced Super Admin directory record from locked /system/authority',
         createdAt: serverTimestamp(),
       }).catch(() => {});
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, 'system/authority');
+      handleFirestoreError(err, OperationType.CREATE, `admins/${user.uid}`);
     }
-  }, [profile]);
+  }, [profile, systemAuthority]);
 
   const mapAuthError = (err: unknown): string => {
     const msg = err instanceof Error ? err.message : String(err);
@@ -522,8 +500,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         hasPermission,
         systemAuthority,
         authorityLoaded,
-        canClaimSuperAdmin,
-        claimSuperAdmin,
+        needsSuperAdminProfileSync,
+        syncSuperAdminProfile,
         isAuthReady,
         authError,
         clearAuthError: () => setAuthError(null),

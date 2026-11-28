@@ -39,15 +39,15 @@ export const SettingsView: React.FC<{
     adminRole,
     systemAuthority,
     authorityLoaded,
-    canClaimSuperAdmin,
-    claimSuperAdmin,
+    needsSuperAdminProfileSync,
+    syncSuperAdminProfile,
     logout,
     deleteAccount,
   } = useAuth();
   const { t, language, setLanguage } = useLanguage();
   const { theme, setTheme } = useTheme();
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [claimingAdmin, setClaimingAdmin] = useState(false);
+  const [syncingAdmin, setSyncingAdmin] = useState(false);
   const [claimError, setClaimError] = useState('');
 
   // Verification Request State
@@ -116,47 +116,47 @@ export const SettingsView: React.FC<{
           </div>
 
           {systemAuthority ? (
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              {isSuperAdmin
-                ? 'Your account holds locked Root Super Admin authority on VYBE.'
-                : adminRole
-                ? `Your account holds ${adminRole.replace('_', ' ')} privileges assigned by the Super Admin.`
-                : 'Super Admin authority is securely locked and managed on the server.'}
-            </p>
-          ) : (
             <div className="space-y-2.5">
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                {t('claimSuperAdminDesc')}
+                {isSuperAdmin
+                  ? 'Your account holds locked Root Super Admin authority on VYBE.'
+                  : adminRole
+                  ? `Your account holds ${adminRole.replace('_', ' ')} privileges assigned by the Super Admin.`
+                  : 'Super Admin authority is securely bound and enforced by Firestore security rules.'}
               </p>
               {claimError && <p className="text-xs text-rose-600">{claimError}</p>}
-              {!firebaseUser?.emailVerified ? (
-                <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
-                  Verify your email address first to unlock the one-time Super Admin setup claim.
-                </p>
-              ) : canClaimSuperAdmin ? (
+              {needsSuperAdminProfileSync && (
                 <button
                   type="button"
-                  disabled={claimingAdmin}
+                  disabled={syncingAdmin}
                   onClick={async () => {
-                    setClaimingAdmin(true);
+                    setSyncingAdmin(true);
                     setClaimError('');
                     try {
-                      await claimSuperAdmin();
+                      await syncSuperAdminProfile();
                     } catch (err) {
                       setClaimError(err instanceof Error ? err.message : t('errorGeneric'));
                     } finally {
-                      setClaimingAdmin(false);
+                      setSyncingAdmin(false);
                     }
                   }}
-                  className="px-4 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold min-h-[40px]"
+                  className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-semibold min-h-[38px]"
                 >
-                  {claimingAdmin ? t('loading') : t('claimSuperAdminBtn')}
+                  {syncingAdmin ? t('loading') : t('claimSuperAdminBtn')}
                 </button>
-              ) : (
-                <p className="text-xs text-slate-500">
-                  Super Admin setup is restricted to the configured VITE_SUPER_ADMIN_UID account.
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2 text-xs text-slate-600 dark:text-slate-300">
+              <p>{t('claimSuperAdminDesc')}</p>
+              {firebaseUser && (
+                <p className="font-mono text-[11px] bg-white/80 dark:bg-slate-900/70 border border-amber-200/80 dark:border-amber-900/50 rounded-xl px-3 py-2 select-all break-all">
+                  Your Firebase Auth UID: {firebaseUser.uid}
                 </p>
               )}
+              <p className="text-[11px] text-slate-500">
+                Client accounts cannot self-assign Super Admin. Create <code className="font-mono">system/authority</code> in Firebase Console or via an owner Admin SDK script with <code className="font-mono">superAdminUid</code> set to your UID.
+              </p>
             </div>
           )}
         </section>

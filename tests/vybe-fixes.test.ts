@@ -294,9 +294,17 @@ const nowMs = Date.now();
     false,
     'firebase.ts must NOT hardcode BOOTSTRAP_ADMIN_EMAIL'
   );
-  assert.ok(
+  assert.equal(
     firebaseSrc.includes('VITE_SUPER_ADMIN_UID'),
-    'firebase.ts should support configurable VITE_SUPER_ADMIN_UID'
+    false,
+    'firebase.ts must NOT rely on client VITE_SUPER_ADMIN_UID as a security boundary'
+  );
+
+  const envExampleSrc = fs.readFileSync(path.resolve('.env.example'), 'utf8');
+  assert.equal(
+    envExampleSrc.includes('VITE_SUPER_ADMIN_UID'),
+    false,
+    '.env.example must NOT expose VITE_SUPER_ADMIN_UID as an empty client bootstrap variable'
   );
 
   const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
@@ -308,6 +316,14 @@ const nowMs = Date.now();
   assert.ok(rulesSrc.includes('function isSuperAdmin()'), 'firestore.rules must define isSuperAdmin()');
   assert.ok(rulesSrc.includes('function hasPermission(perm)'), 'firestore.rules must define hasPermission(perm)');
   assert.ok(rulesSrc.includes('match /system/{docId}'), 'firestore.rules must protect /system/authority');
+  assert.ok(
+    rulesSrc.includes('allow list, create, update, delete: if false;'),
+    'firestore.rules /system/authority must deny all client writes'
+  );
+  assert.ok(
+    rulesSrc.includes("allow list: if hasPermission('view_audit_logs');"),
+    'firestore.rules /audit_logs allow list must require view_audit_logs permission'
+  );
   assert.ok(rulesSrc.includes('match /audit_logs/{logId}'), 'firestore.rules must include immutable audit_logs');
   assert.ok(rulesSrc.includes('match /verification_requests/{requestId}'), 'firestore.rules must include verification_requests');
   assert.ok(rulesSrc.includes('match /appeals/{appealId}'), 'firestore.rules must include appeals');

@@ -1,7 +1,13 @@
 /**
- * VYBE Security Rules Verification Suite (Dirty Dozen + Legitimate Flows)
- * Run against Firebase Emulator Suite when testing locally:
- *   firebase emulators:exec --only firestore "npx tsx firestore.rules.test.ts"
+ * VYBE Live Firebase Connectivity & Deployed-Rules Smoke Probe
+ *
+ * NOTE: This script connects to the live Firebase Auth / Firestore endpoints
+ * (`ai-studio-c782c40c-5e9d-478c-908e-5db1444dfd50`) and therefore probes the
+ * CURRENTLY DEPLOYED production rules (NOT un-deployed local edits in `firestore.rules`).
+ *
+ * To verify the EXACT local `firestore.rules` file, run:
+ *   npm run test:emulator
+ *   (firebase emulators:exec --only firestore "npx tsx tests/firestore.emulator.test.ts")
  */
 import assert from 'node:assert/strict';
 
@@ -242,7 +248,7 @@ async function runLiveFirebaseChecks() {
     }
 
     console.log(
-      `PASS: Verified ${DIRTY_DOZEN_CASES.length} Dirty Dozen specs + live Firebase Auth (HTTP 200) + Firestore (${config.firestoreDatabaseId}) queries & permission-denied enforcement.`,
+      `PASS (LIVE DEPLOYED PROBE): Verified ${DIRTY_DOZEN_CASES.length} Dirty Dozen specs + live Firebase Auth (HTTP 200) + deployed Firestore (${config.firestoreDatabaseId}) connectivity & unauthenticated permission-denied enforcement. (Run "npm run test:emulator" to test local firestore.rules changes.)`,
     );
   } finally {
     await deleteApp(app);

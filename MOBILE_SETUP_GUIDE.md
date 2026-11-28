@@ -1,6 +1,6 @@
 # VYBE Mobile Setup & Stabilization Guide (`flutter_app`)
 
-This guide documents everything required to compile, configure, test, and run the **VYBE** Flutter application (`flutter_app/`) on Android and iOS against your provisioned Firebase backend (`gen-lang-client-0618182643`, Firestore database `ai-studio-c782c40c-5e9d-478c-908e-5db1444dfd50`), without modifying the live Vite web application at the repository root.
+**Intended Native Mobile Build Path:** `/flutter_app` (Flutter) is the primary native Android & iOS codebase for **VYBE**. The repository root hosts the companion React/Vite Web + PWA client sharing the same Firebase backend (`gen-lang-client-0618182643`, Firestore database `ai-studio-c782c40c-5e9d-478c-908e-5db1444dfd50`).
 
 ---
 
@@ -18,7 +18,7 @@ Install these tools on your local development machine:
    Ensure `$HOME/.pub-cache/bin` is on your `PATH`.
 3. **Android Toolchain** (for Android builds)
    - Android Studio + Android SDK (API 35 target, minSdk 23) + Android SDK Command-line Tools
-   - Java JDK 17 (also required for running Firebase Local Emulator Suite)
+   - Java JDK 21+ (also required for running Firebase Local Emulator Suite)
    - Accept Android licenses: `flutter doctor --android-licenses`
 4. **iOS Toolchain** (macOS only, for iOS builds)
    - Xcode 15+ and Xcode Command Line Tools (`xcode-select --install`)
@@ -28,7 +28,7 @@ Install these tools on your local development machine:
 
 ## 2. Firebase Native Configuration Instructions
 
-Your Firebase project (`gen-lang-client-0618182643`) and Firestore database (`ai-studio-c782c40c-5e9d-478c-908e-5db1444dfd50`) are provisioned and `firestore.rules` are deployed. However, native mobile credentials are **not** generated automatically by web provisioning and must be configured locally:
+Your Firebase project (`gen-lang-client-0618182643`) and Firestore database (`ai-studio-c782c40c-5e9d-478c-908e-5db1444dfd50`) are provisioned. However, native mobile credentials are **not** generated automatically by web provisioning and must be configured locally (placeholders remain in `flutter_app/lib/firebase_options.dart`):
 
 1. **Authenticate Firebase CLI:**
    ```bash
@@ -123,11 +123,11 @@ flutter build appbundle --release
 flutter build ios --release
 ```
 
-To verify Firestore security rules locally against the Firebase Emulator (requires Java JDK 17+) from the repository root:
+To verify Firestore security rules locally against the Firebase Emulator (requires Java JDK 21+) from the repository root:
 
 ```bash
 npx eslint firestore.rules
-firebase emulators:exec --only firestore "npx tsx firestore.rules.test.ts"
+npm run test:emulator
 ```
 
 ---
@@ -135,7 +135,7 @@ firebase emulators:exec --only firestore "npx tsx firestore.rules.test.ts"
 ## 6. Remaining Blockers
 
 1. **Flutter & Dart SDKs Unavailable in Cloud Container:** `flutter pub get`, `flutter analyze`, `flutter test`, and native APK/IPA compilation could not be executed in this container and must be run locally.
-2. **Missing Native Firebase Files (`google-services.json` & `GoogleService-Info.plist`):** Not generated yet; `flutter_app/lib/firebase_options.dart` contains placeholder `android`/`ios` IDs (`REPLACE_WITH_ANDROID_APP_ID`, `REPLACE_WITH_IOS_APP_ID`, `REPLACE_VIA_FLUTTERFIRE_CONFIGURE`) until `flutterfire configure` is run.
+2. **Missing Native Firebase Files (`google-services.json` & `GoogleService-Info.plist`):** Not generated yet; `flutter_app/lib/firebase_options.dart` intentionally retains placeholder `android`/`ios` IDs (`REPLACE_WITH_ANDROID_APP_ID`, `REPLACE_WITH_IOS_APP_ID`, `REPLACE_VIA_FLUTTERFIRE_CONFIGURE`) until you run `flutterfire configure --project=gen-lang-client-0618182643`.
 3. **Missing Gradle Wrapper & Xcode `.xcodeproj`:** Generated automatically when you run `flutter create --platforms=android,ios .` locally inside `flutter_app/`.
 4. **Auth Providers in Firebase Console:** Email/Password and Apple Sign-In must be manually enabled in Firebase Console before testing mobile sign-in flows.
-5. **Java Runtime Unavailable in Cloud Container:** Authenticated Firestore Emulator rule tests require Java JDK locally (`firebase emulators:exec`), though live unauthenticated server probes and `eslint` rules validation already pass.
+5. **Rules Deployment Pending:** Updated `firestore.rules` and `firestore.indexes.json` are verified locally via the Firestore Emulator (`npm run test:emulator`) and must be deployed via `firebase deploy --only firestore:rules,firestore:indexes` before production use, followed by owner initialization of `/system/authority`.

@@ -64,7 +64,7 @@ export interface AdminRecord {
 
 export interface SystemAuthority {
   superAdminUid: string;
-  setupMethod: 'initial_claim' | 'env_configured';
+  setupMethod: 'owner_provisioned' | 'admin_sdk';
   claimedAt: any;
 }
 
