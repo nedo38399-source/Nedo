@@ -455,4 +455,47 @@ const nowMs = Date.now();
   );
 }
 
-console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, RBAC security, profile/comment, and UI/data structural checks passed.');
+// ---------------------------------------------------------------------------
+// 9. Direct Messaging Workflow, Security Rules & UI State Safeguards
+// ---------------------------------------------------------------------------
+{
+  const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.ok(
+    rulesSrc.includes('isValidConversationId') &&
+      rulesSrc.includes('resource == null && isNotSuspended()') &&
+      rulesSrc.includes('data.participantIds[0] != data.participantIds[1]') &&
+      rulesSrc.includes('resource.data.followerId is string ||'),
+    'firestore.rules must allow safe existence checks on non-existent 1-to-1 conversations, forbid self-chats, and permit single-field follows list queries'
+  );
+
+  const vybeDataSrc = fs.readFileSync(path.resolve('src/services/vybeData.ts'), 'utf8');
+  assert.ok(
+    vybeDataSrc.includes('getConversationById') &&
+      vybeDataSrc.includes('buildParticipantSummaryEntry') &&
+      vybeDataSrc.includes('subscribeFallback'),
+    'vybeData.ts must expose getConversationById, normalize participantSummary, and provide index-free messaging subscription fallbacks'
+  );
+
+  const profileSrc = fs.readFileSync(path.resolve('src/components/ProfileViews.tsx'), 'utf8');
+  assert.ok(
+    profileSrc.includes('messagingBusy') && profileSrc.includes('messageError'),
+    'UserProfileView Messages button must surface loading and error feedback instead of silently failing'
+  );
+
+  const messagesSrc = fs.readFileSync(path.resolve('src/components/MessagesView.tsx'), 'utf8');
+  assert.ok(
+    messagesSrc.includes('getConversationById') &&
+      messagesSrc.includes('conversationsLoading') &&
+      messagesSrc.includes('conversationsError') &&
+      messagesSrc.includes('startConversationPrompt'),
+    'MessagesView must resolve active conversations directly and render loading, error, and empty states'
+  );
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('conversationLaunchNonce') && appSrc.includes('messageStartError'),
+    'App.tsx must track conversationLaunchNonce and handle openMessageWithUser errors cleanly'
+  );
+}
+
+console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, RBAC security, profile/comment, messaging, and UI/data structural checks passed.');

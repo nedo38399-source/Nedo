@@ -263,6 +263,12 @@ export const translations = {
     removePhoto: 'Remove photo',
     usernameTooShort: 'Username must be at least 3 characters (letters, numbers, _, .).',
     postNotFound: 'Post not found or is no longer available.',
+    openingChat: 'Opening chat...',
+    messageStartError: 'Could not open this conversation. Please try again.',
+    messagesLoadError: 'Could not load conversations. Please try again.',
+    startConversationPrompt: 'Say hello to start the conversation!',
+    allConversations: 'All conversations',
+    blockedCannotMessage: 'Unblock this user to send messages.',
   },
   ar: {
     appName: 'VYBE',
@@ -528,6 +534,12 @@ export const translations = {
     removePhoto: 'إزالة الصورة',
     usernameTooShort: 'يجب أن يكون اسم المستخدم 3 أحرف على الأقل (أحرف أو أرقام أو _ أو .).',
     postNotFound: 'تعذر العثور على المنشور أو لم يعد متاحاً.',
+    openingChat: 'جاري فتح المحادثة...',
+    messageStartError: 'تعذر فتح هذه المحادثة. يرجى المحاولة مرة أخرى.',
+    messagesLoadError: 'تعذر تحميل المحادثات. يرجى المحاولة مرة أخرى.',
+    startConversationPrompt: 'أرسل تحية لبدء المحادثة!',
+    allConversations: 'كل المحادثات',
+    blockedCannotMessage: 'ألغِ حظر هذا المستخدم لإرسال الرسائل.',
   },
 } as const;
 

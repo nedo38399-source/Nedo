@@ -899,6 +899,91 @@ async function main() {
       );
     });
 
+    await check('Two regular users can check, create, open, and exchange DMs while non-participants are denied', async () => {
+      const convId = [USER_1_UID, USER_2_UID].sort().join('_');
+      const nonParticipantDb = testEnv
+        .authenticatedContext('outsider_user_010', { email: 'outsider@vybe.test', email_verified: true })
+        .firestore();
+
+      // Non-participant CANNOT probe or read a conversation they are not part of
+      await assertFails(getDoc(doc(nonParticipantDb, 'conversations', convId)));
+
+      // Regular participant CAN check non-existent deterministic conversation (returns exists: false)
+      const beforeSnap = await assertSucceeds(getDoc(doc(user1Db, 'conversations', convId)));
+      assert.equal(beforeSnap.exists(), false);
+
+      // Regular user 1 creates conversation with regular user 2
+      await assertSucceeds(
+        setDoc(doc(user1Db, 'conversations', convId), {
+          participantIds: [USER_1_UID, USER_2_UID].sort(),
+          participantSummary: {
+            [USER_1_UID]: { displayName: 'Creator One', username: 'creator_one', photoURL: '' },
+            [USER_2_UID]: { displayName: 'Creator Two', username: 'creator_two', photoURL: '' },
+          },
+          lastMessage: '',
+          lastSenderId: USER_1_UID,
+          unreadBy: [],
+          lastMessageAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+        })
+      );
+
+      // Both regular participants can read and list their conversation
+      const snapForU2 = await assertSucceeds(getDoc(doc(user2Db, 'conversations', convId)));
+      assert.equal(snapForU2.exists(), true);
+      const listForU2 = await assertSucceeds(
+        getDocs(query(collection(user2Db, 'conversations'), where('participantIds', 'array-contains', USER_2_UID)))
+      );
+      assert.ok(listForU2.docs.some((d) => d.id === convId));
+
+      // Non-participant still CANNOT read conversation or messages
+      await assertFails(getDoc(doc(nonParticipantDb, 'conversations', convId)));
+      await assertFails(getDocs(collection(nonParticipantDb, 'conversations', convId, 'messages')));
+
+      // Both participants can send and read messages in real time
+      await assertSucceeds(
+        setDoc(doc(user1Db, 'conversations', convId, 'messages', 'msg_u1_1'), {
+          senderId: USER_1_UID,
+          text: 'Hey from User 1!',
+          read: false,
+          createdAt: serverTimestamp(),
+        })
+      );
+      await assertSucceeds(
+        updateDoc(doc(user1Db, 'conversations', convId), {
+          lastMessage: 'Hey from User 1!',
+          lastSenderId: USER_1_UID,
+          lastMessageAt: serverTimestamp(),
+          unreadBy: [USER_2_UID],
+        })
+      );
+      await assertSucceeds(
+        setDoc(doc(user2Db, 'conversations', convId, 'messages', 'msg_u2_1'), {
+          senderId: USER_2_UID,
+          text: 'Hey back from User 2!',
+          read: false,
+          createdAt: serverTimestamp(),
+        })
+      );
+      const msgsSnap = await assertSucceeds(
+        getDocs(collection(user1Db, 'conversations', convId, 'messages'))
+      );
+      assert.equal(msgsSnap.size, 2);
+
+      // Suspended user cannot start conversations or send messages
+      const suspConvId = [SUSPENDED_UID, USER_2_UID].sort().join('_');
+      await assertFails(
+        setDoc(doc(suspendedDb, 'conversations', suspConvId), {
+          participantIds: [SUSPENDED_UID, USER_2_UID].sort(),
+          lastMessage: '',
+          lastSenderId: SUSPENDED_UID,
+          unreadBy: [],
+          lastMessageAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+        })
+      );
+    });
+
     console.log(`\nPASS: ${passed} local Firestore Emulator security test suites verified against firestore.rules.`);
   } finally {
     await testEnv.cleanup();

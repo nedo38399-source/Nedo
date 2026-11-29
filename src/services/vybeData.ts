@@ -397,6 +397,7 @@ export async function toggleFollowUser(
 }
 
 export async function getFollowingIds(uid: string): Promise<string[]> {
+  if (!uid) return [];
   const path = 'follows';
   try {
     const q = query(
@@ -405,13 +406,16 @@ export async function getFollowingIds(uid: string): Promise<string[]> {
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => (d.data() as FollowRecord).followingId);
+    return snap.docs
+      .map((d) => (d.data() as FollowRecord).followingId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
 export async function getFollowerIds(uid: string): Promise<string[]> {
+  if (!uid) return [];
   const path = 'follows';
   try {
     const q = query(
@@ -420,7 +424,9 @@ export async function getFollowerIds(uid: string): Promise<string[]> {
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => (d.data() as FollowRecord).followerId);
+    return snap.docs
+      .map((d) => (d.data() as FollowRecord).followerId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -1096,72 +1102,199 @@ export function getConversationId(uidA: string, uidB: string): string {
   return [uidA, uidB].sort().join('_');
 }
 
+export async function getConversationById(conversationId: string): Promise<Conversation | null> {
+  if (!conversationId) return null;
+  const path = `conversations/${conversationId}`;
+  try {
+    const snap = await getDoc(doc(db, 'conversations', conversationId));
+    return snap.exists() ? ({ id: snap.id, ...snap.data() } as Conversation) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 export function subscribeConversations(
   uid: string,
-  onData: (items: Conversation[]) => void
+  onData: (items: Conversation[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
-  const path = 'conversations';
-  const q = query(
+  const sortConversations = (docs: Conversation[]) =>
+    docs.sort((a, b) => getTimestampMs(b.lastMessageAt) - getTimestampMs(a.lastMessageAt));
+
+  const primaryQ = query(
     collection(db, 'conversations'),
     where('participantIds', 'array-contains', uid),
     orderBy('lastMessageAt', 'desc'),
     limit(30)
   );
-  return onSnapshot(
-    q,
+  const fallbackQ = query(
+    collection(db, 'conversations'),
+    where('participantIds', 'array-contains', uid),
+    limit(50)
+  );
+
+  let activeUnsub: () => void = () => {};
+  let disposed = false;
+
+  const subscribeFallback = () => {
+    if (disposed) return;
+    activeUnsub = onSnapshot(
+      fallbackQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as Conversation));
+        onData(sortConversations(list));
+      },
+      (err) => {
+        if (onError) {
+          onError(err);
+        } else {
+          console.error('subscribeConversations fallback error:', err);
+        }
+      }
+    );
+  };
+
+  activeUnsub = onSnapshot(
+    primaryQ,
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Conversation)));
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      if (isIndexOrPreconditionError(err)) {
+        subscribeFallback();
+        return;
+      }
+      if (onError) {
+        onError(err);
+      } else {
+        console.error('subscribeConversations error:', err);
+      }
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
 export function subscribeConversationMessages(
   conversationId: string,
-  onData: (msgs: DirectMessage[]) => void
+  onData: (msgs: DirectMessage[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
-  const path = `conversations/${conversationId}/messages`;
-  const q = query(
+  const sortMessagesAsc = (list: DirectMessage[]) =>
+    list.sort((a, b) => getTimestampMs(a.createdAt) - getTimestampMs(b.createdAt));
+
+  const primaryQ = query(
     collection(db, 'conversations', conversationId, 'messages'),
-    orderBy('createdAt', 'asc'),
+    orderBy('createdAt', 'desc'),
     limit(80)
   );
-  return onSnapshot(
-    q,
+  const fallbackQ = query(
+    collection(db, 'conversations', conversationId, 'messages'),
+    limit(120)
+  );
+
+  let activeUnsub: () => void = () => {};
+  let disposed = false;
+
+  const subscribeFallback = () => {
+    if (disposed) return;
+    activeUnsub = onSnapshot(
+      fallbackQ,
+      (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DirectMessage));
+        onData(sortMessagesAsc(list));
+      },
+      (err) => {
+        if (onError) {
+          onError(err);
+        } else {
+          console.error('subscribeConversationMessages fallback error:', err);
+        }
+      }
+    );
+  };
+
+  activeUnsub = onSnapshot(
+    primaryQ,
     (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as DirectMessage)));
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() } as DirectMessage)).reverse();
+      onData(list);
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      if (isIndexOrPreconditionError(err)) {
+        subscribeFallback();
+        return;
+      }
+      if (onError) {
+        onError(err);
+      } else {
+        console.error('subscribeConversationMessages error:', err);
+      }
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
+}
+
+function buildParticipantSummaryEntry(user: UserPublic) {
+  const displayName = (user.displayName || 'VYBE User').trim().slice(0, 60) || 'VYBE User';
+  const username = (user.username || 'vybe_user').trim().slice(0, 30) || 'vybe_user';
+  const photoURL =
+    typeof user.photoURL === 'string' && user.photoURL.length <= 200000 ? user.photoURL : '';
+  return { displayName, username, photoURL };
 }
 
 export async function startOrOpenConversation(
   me: UserPublic,
   other: UserPublic
 ): Promise<string> {
+  if (!me?.uid || !other?.uid) {
+    throw new Error('User profile information is missing.');
+  }
+  if (me.uid === other.uid) {
+    throw new Error('Cannot start a direct message conversation with yourself.');
+  }
   const convId = getConversationId(me.uid, other.uid);
   const path = `conversations/${convId}`;
   try {
     const ref = doc(db, 'conversations', convId);
     const snap = await getDoc(ref);
-    if (!snap.exists()) {
+    if (snap.exists()) {
+      return snap.id;
+    }
+
+    // Also check if an existing conversation exists between these two users under another ID
+    try {
+      const existingSnap = await getDocs(
+        query(
+          collection(db, 'conversations'),
+          where('participantIds', 'array-contains', me.uid),
+          limit(50)
+        )
+      );
+      const existingDoc = existingSnap.docs.find((d) => {
+        const ids = d.data()?.participantIds;
+        return Array.isArray(ids) && ids.includes(other.uid);
+      });
+      if (existingDoc) {
+        return existingDoc.id;
+      }
+    } catch {
+      // Proceed to creating deterministic 1-to-1 conversation below
+    }
+
+    try {
       await setDoc(ref, {
         participantIds: [me.uid, other.uid].sort(),
         participantSummary: {
-          [me.uid]: {
-            displayName: me.displayName,
-            username: me.username,
-            photoURL: me.photoURL || '',
-          },
-          [other.uid]: {
-            displayName: other.displayName,
-            username: other.username,
-            photoURL: other.photoURL || '',
-          },
+          [me.uid]: buildParticipantSummaryEntry(me),
+          [other.uid]: buildParticipantSummaryEntry(other),
         },
         lastMessage: '',
         lastSenderId: me.uid,
@@ -1169,6 +1302,13 @@ export async function startOrOpenConversation(
         lastMessageAt: serverTimestamp(),
         createdAt: serverTimestamp(),
       });
+    } catch (createErr) {
+      // Handle race condition if the peer created the deterministic conversation simultaneously
+      const raceSnap = await getDoc(ref).catch(() => null);
+      if (raceSnap?.exists()) {
+        return raceSnap.id;
+      }
+      throw createErr;
     }
     return convId;
   } catch (err) {
@@ -1208,13 +1348,17 @@ export async function sendDirectMessage(params: {
     });
 
     if (otherUid) {
-      await createNotification({
-        recipientId: otherUid,
-        actor: params.sender,
-        type: 'message',
-        targetId: params.conversation.id,
-        message: `${params.sender.displayName}: ${previewText}`,
-      });
+      try {
+        await createNotification({
+          recipientId: otherUid,
+          actor: params.sender,
+          type: 'message',
+          targetId: params.conversation.id,
+          message: `${params.sender.displayName}: ${previewText}`.slice(0, 240),
+        });
+      } catch (notifErr) {
+        console.warn('DM notification skipped:', notifErr);
+      }
     }
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);

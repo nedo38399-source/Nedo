@@ -8,6 +8,7 @@ import {
   Check,
   Edit3,
   Flag,
+  Loader2,
   Lock,
   MapPin,
   MessageSquare,
@@ -47,7 +48,7 @@ interface UserProfileViewProps {
   onToggleSave: (postId: string) => void;
   onEditProfile: () => void;
   onOpenFollowersFollowing: (uid: string, initialTab: 'followers' | 'following') => void;
-  onMessageUser: (user: UserPublic) => void;
+  onMessageUser: (user: UserPublic) => Promise<void> | void;
   onBlockUser: (uid: string) => void;
   onReportUser: (uid: string) => void;
   onOpenProfile: (uid: string) => void;
@@ -88,6 +89,8 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [retryKey, setRetryKey] = useState(0);
   const [tab, setTab] = useState<'posts' | 'media' | 'saved'>('posts');
   const [copied, setCopied] = useState(false);
+  const [messagingBusy, setMessagingBusy] = useState(false);
+  const [messageError, setMessageError] = useState('');
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
@@ -97,6 +100,8 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
   useEffect(() => {
     setTab('posts');
+    setMessagingBusy(false);
+    setMessageError('');
   }, [targetUid]);
 
   useEffect(() => {
@@ -324,11 +329,36 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onMessageUser(user)}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white min-h-[40px]"
+                    disabled={messagingBusy}
+                    onClick={async () => {
+                      if (messagingBusy) return;
+                      setMessagingBusy(true);
+                      setMessageError('');
+                      try {
+                        await onMessageUser(user);
+                      } catch (err) {
+                        let friendly = t('messageStartError');
+                        if (err instanceof Error && err.message) {
+                          try {
+                            const parsed = JSON.parse(err.message) as { error?: string };
+                            friendly = parsed.error || err.message;
+                          } catch {
+                            friendly = err.message;
+                          }
+                        }
+                        setMessageError(friendly);
+                      } finally {
+                        setMessagingBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 min-h-[40px]"
                   >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                    <span>{t('navMessages')}</span>
+                    {messagingBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    )}
+                    <span>{messagingBusy ? t('openingChat') : t('navMessages')}</span>
                   </button>
                   <button
                     type="button"
@@ -367,6 +397,19 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               </button>
             </div>
           </div>
+
+          {messageError && (
+            <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2 flex items-center justify-between gap-3">
+              <p className="text-xs text-rose-700 dark:text-rose-200">{messageError}</p>
+              <button
+                type="button"
+                onClick={() => setMessageError('')}
+                className="text-[11px] font-semibold text-rose-700 dark:text-rose-200 underline shrink-0"
+              >
+                {t('close')}
+              </button>
+            </div>
+          )}
 
           <div className="mt-4">
             <div className="flex items-center gap-2">
@@ -864,12 +907,24 @@ export const FollowersFollowingView: React.FC<{
   const [error, setError] = useState('');
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
+  const usersRef = useRef(users);
+  usersRef.current = users;
+  const profileRef = useRef(profile);
+  profileRef.current = profile;
+  const followTRef = useRef(t);
+  followTRef.current = t;
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
 
   const loadFollowLists = useCallback(async () => {
+    if (!targetUid) {
+      setFollowerUids([]);
+      setFollowingUids([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setError('');
     try {
@@ -881,8 +936,8 @@ export const FollowersFollowingView: React.FC<{
       setFollowingUids(following);
 
       const knownByUid = new Map<string, UserPublic>();
-      users.forEach((u) => knownByUid.set(u.uid, u));
-      if (profile) knownByUid.set(profile.uid, profile);
+      usersRef.current.forEach((u) => knownByUid.set(u.uid, u));
+      if (profileRef.current) knownByUid.set(profileRef.current.uid, profileRef.current);
 
       const neededUids = Array.from(new Set([...followers, ...following, targetUid]));
       const missingUids = neededUids.filter((uid) => !knownByUid.has(uid));
@@ -898,11 +953,11 @@ export const FollowersFollowingView: React.FC<{
       });
       setResolvedUsers(nextMap);
     } catch (err) {
-      setError(err instanceof Error ? err.message : t('followersLoadError'));
+      setError(err instanceof Error ? err.message : followTRef.current('followersLoadError'));
     } finally {
       setLoading(false);
     }
-  }, [targetUid, users, profile, t]);
+  }, [targetUid]);
 
   useEffect(() => {
     loadFollowLists();

@@ -121,6 +121,7 @@ const VybeShell: React.FC = () => {
   const [selectedCommunity, setSelectedCommunity] = useState<Community | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<MarketplaceProduct | null>(null);
   const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [conversationLaunchNonce, setConversationLaunchNonce] = useState(0);
   const [searchInitialQuery, setSearchInitialQuery] = useState('');
   const [createPostOpen, setCreatePostOpen] = useState(false);
   const [createPostDefaultComm, setCreatePostDefaultComm] = useState<string | undefined>(undefined);
@@ -497,9 +498,26 @@ const VybeShell: React.FC = () => {
   };
 
   const openMessageWithUser = async (target: UserPublic) => {
-    const convId = await startOrOpenConversation(profile, target);
-    setActiveConversationId(convId);
-    setRoute('messages');
+    if (!target?.uid || target.uid === profile.uid) {
+      throw new Error(t('messageStartError'));
+    }
+    try {
+      const convId = await startOrOpenConversation(profile, target);
+      setActiveConversationId(convId);
+      setConversationLaunchNonce((n) => n + 1);
+      setRoute('messages');
+    } catch (err) {
+      let friendly = t('messageStartError');
+      if (err instanceof Error && err.message) {
+        try {
+          const parsed = JSON.parse(err.message) as { error?: string };
+          friendly = parsed.error || err.message;
+        } catch {
+          friendly = err.message;
+        }
+      }
+      throw new Error(friendly);
+    }
   };
 
   const liveSelectedPost = selectedPost
@@ -816,7 +834,9 @@ const VybeShell: React.FC = () => {
               users={users}
               usersMap={usersMap}
               initialConversationId={activeConversationId}
+              initialConversationNonce={conversationLaunchNonce}
               blockedUserIds={blockedUserIds}
+              onOpenProfile={openProfile}
               onBlockUser={handleToggleBlock}
               onReportUser={(id) => setReportTarget({ type: 'user', id })}
             />
@@ -901,11 +921,10 @@ const VybeShell: React.FC = () => {
                   usersMap[sellerId] ||
                   users.find((u) => u.uid === sellerId) ||
                   (await getUserPublic(sellerId).catch(() => null));
-                if (seller) {
-                  await openMessageWithUser(seller);
-                } else {
-                  setRoute('messages');
+                if (!seller) {
+                  throw new Error(t('profileNotFound'));
                 }
+                await openMessageWithUser(seller);
               }}
               onOpenProfile={openProfile}
               onReportProduct={(id) => setReportTarget({ type: 'product', id })}

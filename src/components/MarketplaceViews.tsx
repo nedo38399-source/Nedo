@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Flag,
+  Loader2,
   MapPin,
   MessageSquare,
   Plus,
@@ -327,13 +328,15 @@ export const ProductDetailsView: React.FC<{
   product: MarketplaceProduct;
   usersMap?: Record<string, UserPublic>;
   onBack: () => void;
-  onContactSeller: (sellerId: string) => void;
+  onContactSeller: (sellerId: string) => Promise<void> | void;
   onOpenProfile: (uid: string) => void;
   onReportProduct: (productId: string) => void;
 }> = ({ product, usersMap, onBack, onContactSeller, onOpenProfile, onReportProduct }) => {
   const { profile } = useAuth();
   const { t, isRTL } = useLanguage();
   const [lightboxOpen, setLightboxOpen] = useState(false);
+  const [contactBusy, setContactBusy] = useState(false);
+  const [contactError, setContactError] = useState('');
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const isSeller = profile?.uid === product.sellerId;
   const liveSeller = usersMap?.[product.sellerId];
@@ -420,11 +423,27 @@ export const ProductDetailsView: React.FC<{
               {!isSeller ? (
                 <button
                   type="button"
-                  onClick={() => onContactSeller(product.sellerId)}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold min-h-[44px]"
+                  disabled={contactBusy}
+                  onClick={async () => {
+                    if (contactBusy) return;
+                    setContactBusy(true);
+                    setContactError('');
+                    try {
+                      await onContactSeller(product.sellerId);
+                    } catch (err) {
+                      setContactError(err instanceof Error ? err.message : t('messageStartError'));
+                    } finally {
+                      setContactBusy(false);
+                    }
+                  }}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold disabled:opacity-60 min-h-[44px]"
                 >
-                  <MessageSquare className="w-4 h-4" />
-                  <span>{t('contactSeller')}</span>
+                  {contactBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <MessageSquare className="w-4 h-4" />
+                  )}
+                  <span>{contactBusy ? t('openingChat') : t('contactSeller')}</span>
                 </button>
               ) : (
                 <button
@@ -448,6 +467,7 @@ export const ProductDetailsView: React.FC<{
                 <Flag className="w-4 h-4" />
               </button>
             </div>
+            {contactError && <p className="text-xs text-rose-600">{contactError}</p>}
             <p className="text-[11px] text-slate-500">{t('paymentDisabledNotice')}</p>
           </div>
         </div>

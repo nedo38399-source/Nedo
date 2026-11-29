@@ -18,6 +18,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidConversationId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -298,6 +302,8 @@ service cloud.firestore {
         data.keys().hasOnly(['participantIds', 'participantSummary', 'lastMessage', 'lastSenderId', 'lastMessageAt', 'unreadBy', 'createdAt']) &&
         data.participantIds is list && data.participantIds.size() == 2 &&
         data.participantIds[0] is string && data.participantIds[1] is string &&
+        data.participantIds[0] != data.participantIds[1] &&
+        isValidId(data.participantIds[0]) && isValidId(data.participantIds[1]) &&
         (!('participantSummary' in data) || data.participantSummary is map) &&
         data.lastMessage is string && data.lastMessage.size() <= 500 &&
         (!('lastSenderId' in data) || (data.lastSenderId is string && data.lastSenderId.size() <= 128)) &&
@@ -654,9 +660,10 @@ service cloud.firestore {
 
     match /follows/{followId} {
       allow get: if isValidId(followId) && isSignedIn();
-      allow list: if isSignedIn() &&
-        resource.data.followerId is string &&
-        resource.data.followingId is string;
+      allow list: if isSignedIn() && (
+        resource.data.followerId is string ||
+        resource.data.followingId is string
+      );
       allow create: if isValidId(followId) && isNotSuspended() &&
         isValidFollow(incoming()) &&
         incoming().followerId == request.auth.uid &&
@@ -716,18 +723,23 @@ service cloud.firestore {
     }
 
     match /conversations/{conversationId} {
-      allow get: if isValidId(conversationId) && isSignedIn() && (
-        request.auth.uid in resource.data.participantIds || isSuperAdmin()
+      allow get: if isValidConversationId(conversationId) && isSignedIn() && (
+        isSuperAdmin() ||
+        (resource == null && isNotSuspended() && (
+          conversationId.matches('^' + request.auth.uid + '_.+$') ||
+          conversationId.matches('^.+_' + request.auth.uid + '$')
+        )) ||
+        (resource != null && request.auth.uid in resource.data.participantIds)
       );
       allow list: if isSignedIn() && (
         request.auth.uid in resource.data.participantIds || isSuperAdmin()
       );
-      allow create: if isValidId(conversationId) && isNotSuspended() &&
+      allow create: if isValidConversationId(conversationId) && isNotSuspended() &&
         isValidConversation(incoming()) &&
         request.auth.uid in incoming().participantIds &&
         incoming().createdAt == request.time &&
         incoming().lastMessageAt == request.time;
-      allow update: if isValidId(conversationId) && isNotSuspended() &&
+      allow update: if isValidConversationId(conversationId) && isNotSuspended() &&
         isValidConversation(incoming()) &&
         request.auth.uid in existing().participantIds &&
         incoming().participantIds == existing().participantIds &&
@@ -735,27 +747,27 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'lastMessage', 'lastSenderId', 'lastMessageAt', 'unreadBy', 'participantSummary'
         ]);
-      allow delete: if isValidId(conversationId) && isSuperAdmin();
+      allow delete: if isValidConversationId(conversationId) && isSuperAdmin();
 
       match /messages/{messageId} {
-        allow get: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() && (
+        allow get: if isValidConversationId(conversationId) && isValidId(messageId) && isSignedIn() && (
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isSuperAdmin()
         );
         allow list: if isSignedIn() && (
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds || isSuperAdmin()
         );
-        allow create: if isValidId(conversationId) && isValidId(messageId) && isNotSuspended() &&
+        allow create: if isValidConversationId(conversationId) && isValidId(messageId) && isNotSuspended() &&
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds &&
           isValidMessage(incoming()) &&
           incoming().senderId == request.auth.uid &&
           incoming().createdAt == request.time;
-        allow update: if isValidId(conversationId) && isValidId(messageId) && isSignedIn() &&
+        allow update: if isValidConversationId(conversationId) && isValidId(messageId) && isSignedIn() &&
           request.auth.uid in get(/databases/$(database)/documents/conversations/$(conversationId)).data.participantIds &&
           isValidMessage(incoming()) &&
           incoming().senderId == existing().senderId &&
           incoming().createdAt == existing().createdAt &&
           incoming().diff(existing()).affectedKeys().hasOnly(['read']);
-        allow delete: if isValidId(conversationId) && isValidId(messageId) && isSuperAdmin();
+        allow delete: if isValidConversationId(conversationId) && isValidId(messageId) && isSuperAdmin();
       }
     }
 
