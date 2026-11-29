@@ -31,6 +31,7 @@ interface MessagesViewProps {
   initialConversationId?: string | null;
   initialConversationNonce?: number;
   blockedUserIds: string[];
+  blockedMeIds?: string[];
   onOpenProfile?: (uid: string) => void;
   onBlockUser: (uid: string) => void;
   onReportUser: (uid: string) => void;
@@ -54,6 +55,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   initialConversationId,
   initialConversationNonce,
   blockedUserIds,
+  blockedMeIds = [],
   onOpenProfile,
   onBlockUser,
   onReportUser,
@@ -136,8 +138,13 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     };
   }, [activeId, listActiveConv]);
 
+  const activePeerUid = activeConv?.participantIds.find((id) => id !== profile?.uid) || '';
+  const isActiveBlockedByMe = Boolean(activePeerUid && blockedUserIds.includes(activePeerUid));
+  const isActiveBlockedByPeer = Boolean(activePeerUid && blockedMeIds.includes(activePeerUid));
+  const isActiveBlockedEither = isActiveBlockedByMe || isActiveBlockedByPeer;
+
   useEffect(() => {
-    if (!activeConv || !profile) {
+    if (!activeConv || !profile || isActiveBlockedEither) {
       setMessages([]);
       setMessagesLoading(false);
       setMessagesError('');
@@ -158,7 +165,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         setMessagesError(extractReadableError(err, t('messagesLoadError')));
       }
     );
-  }, [activeConv?.id, profile?.uid]);
+  }, [activeConv?.id, profile?.uid, isActiveBlockedEither]);
 
   useEffect(() => {
     if (!profile) return;
@@ -252,7 +259,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   };
 
   const other = activeConv ? getOtherInfo(activeConv) : null;
-  const isOtherBlocked = other ? blockedUserIds.includes(other.uid) : false;
+  const isOtherBlockedByMe = other ? blockedUserIds.includes(other.uid) : false;
+  const isBlockedByOther = other ? blockedMeIds.includes(other.uid) : false;
+  const isConversationRestricted = isOtherBlockedByMe || isBlockedByOther;
   const showThreadMobile = Boolean(activeId && (activeConv || resolvingActive));
 
   return (
@@ -271,7 +280,12 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
           {users.filter((u) => u.uid !== profile?.uid).length > 0 && (
             <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
               {users
-                .filter((u) => u.uid !== profile?.uid && !blockedUserIds.includes(u.uid))
+                .filter(
+                  (u) =>
+                    u.uid !== profile?.uid &&
+                    !blockedUserIds.includes(u.uid) &&
+                    !blockedMeIds.includes(u.uid)
+                )
                 .slice(0, 6)
                 .map((u) => (
                   <button
@@ -415,7 +429,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onBlockUser(other.uid)}
-                  title={isOtherBlocked ? t('unblockUser') : t('blockUser')}
+                  title={isOtherBlockedByMe ? t('unblockUser') : t('blockUser')}
                   className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-rose-600"
                 >
                   <Ban className="w-4 h-4" />
@@ -494,9 +508,20 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 {msgError}
               </p>
             )}
-            {isOtherBlocked ? (
-              <div className="p-4 border-t border-slate-100 dark:border-slate-800 text-center text-xs text-rose-600">
-                {t('blockedCannotMessage')}
+            {isConversationRestricted ? (
+              <div className="p-4 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-center gap-3 text-xs text-rose-600">
+                <span>
+                  {isOtherBlockedByMe ? t('blockedCannotMessage') : t('blockedByOtherNotice')}
+                </span>
+                {isOtherBlockedByMe && other && (
+                  <button
+                    type="button"
+                    onClick={() => onBlockUser(other.uid)}
+                    className="px-3 py-1.5 rounded-lg border border-rose-300 dark:border-rose-800 font-semibold hover:bg-rose-50 dark:hover:bg-rose-950/30"
+                  >
+                    {t('unblockUser')}
+                  </button>
+                )}
               </div>
             ) : (
               <form

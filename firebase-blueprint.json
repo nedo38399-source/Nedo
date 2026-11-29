@@ -100,6 +100,8 @@
         "isSuspended": { "type": "boolean" },
         "suspensionReason": { "type": "string", "maxLength": 300 },
         "isPrivateAccount": { "type": "boolean" },
+        "lastFollowTargetId": { "type": "string", "maxLength": 128 },
+        "lastPostId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -123,6 +125,28 @@
       },
       "required": ["uid", "language", "theme", "subscriptionTier", "updatedAt"]
     },
+    "Block": {
+      "title": "Block",
+      "description": "Directional user block record keyed by blockerId_blockedId for server-side enforcement.",
+      "type": "object",
+      "properties": {
+        "blockerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blockedId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerId", "blockedId", "createdAt"]
+    },
+    "FollowerPostIndex": {
+      "title": "FollowerPostIndex",
+      "description": "Follower-gated index pointer to a followers-only post under /users/{userId}/follower_posts/{postId}.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "authorId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "authorId", "createdAt"]
+    },
     "Post": {
       "title": "Post",
       "description": "Social feed post (text, image, multi-image, video).",
@@ -143,6 +167,7 @@
         "likesCount": { "type": "integer" },
         "commentsCount": { "type": "integer" },
         "sharesCount": { "type": "integer" },
+        "lastCommentId": { "type": "string", "maxLength": 128 },
         "isSponsored": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -152,6 +177,16 @@
     "PostLike": {
       "title": "PostLike",
       "description": "Like record under a post.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "createdAt"]
+    },
+    "PostShare": {
+      "title": "PostShare",
+      "description": "Unique per-user share record under a post.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
@@ -379,6 +414,14 @@
       "schema": { "$ref": "#/entities/UserPrivate" },
       "description": "Isolated PII and user privacy/notification preferences."
     },
+    "/users/{userId}/follower_posts/{postId}": {
+      "schema": { "$ref": "#/entities/FollowerPostIndex" },
+      "description": "Follower-gated index pointers to followers-only posts authored by userId."
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "Directional user block records keyed by blockerId_blockedId."
+    },
     "/posts/{postId}": {
       "schema": { "$ref": "#/entities/Post" },
       "description": "Social network posts (text, image, multi-image, short video)."
@@ -386,6 +429,10 @@
     "/posts/{postId}/likes/{userId}": {
       "schema": { "$ref": "#/entities/PostLike" },
       "description": "Per-user likes on a post."
+    },
+    "/posts/{postId}/shares/{userId}": {
+      "schema": { "$ref": "#/entities/PostShare" },
+      "description": "Unique per-user share records on a post."
     },
     "/posts/{postId}/comments/{commentId}": {
       "schema": { "$ref": "#/entities/Comment" },

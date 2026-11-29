@@ -144,8 +144,24 @@ export interface UserPublic {
   isSuspended: boolean;
   suspensionReason?: string;
   isPrivateAccount?: boolean;
+  lastFollowTargetId?: string;
+  lastPostId?: string;
   createdAt: any;
   updatedAt: any;
+}
+
+export interface BlockRecord {
+  id: string;
+  blockerId: string;
+  blockedId: string;
+  createdAt: any;
+}
+
+export interface FollowerPostIndex {
+  id: string;
+  postId: string;
+  authorId: string;
+  createdAt: any;
 }
 
 export interface UserPrivate {
@@ -181,6 +197,7 @@ export interface Post {
   likesCount: number;
   commentsCount: number;
   sharesCount: number;
+  lastCommentId?: string;
   isSponsored?: boolean;
   createdAt: any;
   updatedAt: any;

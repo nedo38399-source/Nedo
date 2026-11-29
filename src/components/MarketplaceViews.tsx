@@ -27,11 +27,13 @@ import {
 
 interface MarketplaceViewProps {
   products: MarketplaceProduct[];
+  blockedUserIds?: string[];
   onSelectProduct: (p: MarketplaceProduct) => void;
 }
 
 export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   products,
+  blockedUserIds = [],
   onSelectProduct,
 }) => {
   const { profile } = useAuth();
@@ -53,6 +55,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const categories = ['All', 'Audio Gear', 'Photography', 'Design Tools', 'Digital Assets', 'Other'];
 
   const filtered = products.filter((p) => {
+    if (p.status === 'removed' || blockedUserIds.includes(p.sellerId)) return false;
     const matchCat = category === 'All' || p.category === category;
     const q = search.trim().toLowerCase();
     const matchSearch =
@@ -327,15 +330,25 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 export const ProductDetailsView: React.FC<{
   product: MarketplaceProduct;
   usersMap?: Record<string, UserPublic>;
+  isSellerBlocked?: boolean;
   onBack: () => void;
   onContactSeller: (sellerId: string) => Promise<void> | void;
   onOpenProfile: (uid: string) => void;
   onReportProduct: (productId: string) => void;
-}> = ({ product, usersMap, onBack, onContactSeller, onOpenProfile, onReportProduct }) => {
+}> = ({
+  product,
+  usersMap,
+  isSellerBlocked = false,
+  onBack,
+  onContactSeller,
+  onOpenProfile,
+  onReportProduct,
+}) => {
   const { profile } = useAuth();
   const { t, isRTL } = useLanguage();
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const [contactBusy, setContactBusy] = useState(false);
+  const [markBusy, setMarkBusy] = useState(false);
   const [contactError, setContactError] = useState('');
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const isSeller = profile?.uid === product.sellerId;
@@ -421,40 +434,58 @@ export const ProductDetailsView: React.FC<{
 
             <div className="flex flex-wrap gap-2">
               {!isSeller ? (
-                <button
-                  type="button"
-                  disabled={contactBusy}
-                  onClick={async () => {
-                    if (contactBusy) return;
-                    setContactBusy(true);
-                    setContactError('');
-                    try {
-                      await onContactSeller(product.sellerId);
-                    } catch (err) {
-                      setContactError(err instanceof Error ? err.message : t('messageStartError'));
-                    } finally {
-                      setContactBusy(false);
-                    }
-                  }}
-                  className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold disabled:opacity-60 min-h-[44px]"
-                >
-                  {contactBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <MessageSquare className="w-4 h-4" />
-                  )}
-                  <span>{contactBusy ? t('openingChat') : t('contactSeller')}</span>
-                </button>
+                isSellerBlocked ? (
+                  <p className="flex-1 text-xs text-rose-600 py-2.5">{t('blockedSellerNotice')}</p>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={contactBusy}
+                    onClick={async () => {
+                      if (contactBusy) return;
+                      setContactBusy(true);
+                      setContactError('');
+                      try {
+                        await onContactSeller(product.sellerId);
+                      } catch (err) {
+                        setContactError(err instanceof Error ? err.message : t('messageStartError'));
+                      } finally {
+                        setContactBusy(false);
+                      }
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-gradient-to-r from-violet-600 to-blue-600 text-white text-sm font-semibold disabled:opacity-60 min-h-[44px]"
+                  >
+                    {contactBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <MessageSquare className="w-4 h-4" />
+                    )}
+                    <span>{contactBusy ? t('openingChat') : t('contactSeller')}</span>
+                  </button>
+                )
+              ) : product.status === 'removed' ? (
+                <p className="flex-1 text-xs font-semibold text-rose-600 py-2.5">
+                  {t('removedItemNotice')}
+                </p>
               ) : (
                 <button
                   type="button"
+                  disabled={markBusy || product.status === 'sold'}
                   onClick={async () => {
-                    await updateMarketplaceProductStatus(product.id, 'sold');
-                    onBack();
+                    if (markBusy) return;
+                    setMarkBusy(true);
+                    setContactError('');
+                    try {
+                      await updateMarketplaceProductStatus(product.id, 'sold');
+                      onBack();
+                    } catch (err) {
+                      setContactError(err instanceof Error ? err.message : t('errorGeneric'));
+                    } finally {
+                      setMarkBusy(false);
+                    }
                   }}
-                  className="flex-1 px-5 py-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold min-h-[44px]"
+                  className="flex-1 px-5 py-3 rounded-xl bg-slate-900 dark:bg-white text-white dark:text-slate-900 text-sm font-semibold disabled:opacity-60 min-h-[44px]"
                 >
-                  {t('markAsSold')}
+                  {markBusy ? t('loading') : product.status === 'sold' ? t('soldBadge') : t('markAsSold')}
                 </button>
               )}
 

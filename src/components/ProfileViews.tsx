@@ -21,6 +21,7 @@ import {
   fetchUsersByIds,
   getFollowerIds,
   getFollowingIds,
+  subscribeFollowerPostsForUser,
   subscribeUserPosts,
   subscribeUserPublic,
   updateUserPublicProfile,
@@ -42,6 +43,7 @@ interface UserProfileViewProps {
   followingIds: string[];
   savedPostIds: string[];
   blockedUserIds: string[];
+  blockedMeIds?: string[];
   isAdmin?: boolean;
   onNeedUsers?: (uids: string[]) => void;
   onToggleFollow: (uid: string) => void;
@@ -64,6 +66,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   followingIds,
   savedPostIds,
   blockedUserIds,
+  blockedMeIds = [],
   isAdmin = false,
   onNeedUsers,
   onToggleFollow,
@@ -84,6 +87,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const [profileLoading, setProfileLoading] = useState(true);
   const [profileError, setProfileError] = useState('');
   const [userPosts, setUserPosts] = useState<Post[]>([]);
+  const [followerPosts, setFollowerPosts] = useState<Post[]>([]);
   const [postsLoading, setPostsLoading] = useState(true);
   const [postsError, setPostsError] = useState('');
   const [retryKey, setRetryKey] = useState(0);
@@ -97,6 +101,9 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 
   const isOwn = profile?.uid === targetUid;
   const isFollowingTarget = followingIds.includes(targetUid);
+  const isBlockedByMe = !isOwn && blockedUserIds.includes(targetUid);
+  const isBlockedByOther = !isOwn && blockedMeIds.includes(targetUid);
+  const isAnyBlocked = isBlockedByMe || isBlockedByOther;
 
   useEffect(() => {
     setTab('posts');
@@ -137,6 +144,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const canSubscribeTargetPosts = Boolean(
     !profileLoading &&
       user &&
+      !isAnyBlocked &&
       (isOwn || isAdmin || !user.isPrivateAccount || isFollowingTarget)
   );
 
@@ -148,6 +156,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     }
     if (!canSubscribeTargetPosts) {
       setUserPosts([]);
+      setFollowerPosts([]);
       setPostsLoading(false);
       setPostsError('');
       return;
@@ -171,16 +180,61 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     return () => unsub();
   }, [targetUid, isOwn, isAdmin, profileLoading, canSubscribeTargetPosts, retryKey]);
 
+  useEffect(() => {
+    if (
+      profileLoading ||
+      !user ||
+      isOwn ||
+      isAdmin ||
+      !isFollowingTarget ||
+      isAnyBlocked
+    ) {
+      setFollowerPosts([]);
+      return;
+    }
+    const unsub = subscribeFollowerPostsForUser(
+      targetUid,
+      30,
+      (list) => {
+        setFollowerPosts(list);
+      },
+      () => {
+        setFollowerPosts([]);
+      }
+    );
+    return () => unsub();
+  }, [targetUid, user?.uid, profileLoading, isOwn, isAdmin, isFollowingTarget, isAnyBlocked, retryKey]);
+
+  const combinedUserPosts = useMemo(() => {
+    const byId = new Map<string, Post>();
+    userPosts.forEach((p) => byId.set(p.id, p));
+    followerPosts.forEach((p) => byId.set(p.id, p));
+    return Array.from(byId.values()).sort((a, b) => {
+      const toMs = (ts: unknown): number => {
+        if (!ts) return 0;
+        if (typeof ts === 'number') return ts;
+        if (ts instanceof Date) return ts.getTime();
+        if (typeof ts === 'object') {
+          const obj = ts as { toMillis?: () => number; seconds?: number };
+          if (typeof obj.toMillis === 'function') return obj.toMillis();
+          if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+        }
+        return 0;
+      };
+      return toMs(b.createdAt) - toMs(a.createdAt);
+    });
+  }, [userPosts, followerPosts]);
+
   const creatorStats = useMemo(() => {
-    const likes = userPosts.reduce((sum, p) => sum + (p.likesCount || 0), 0);
-    const comments = userPosts.reduce((sum, p) => sum + (p.commentsCount || 0), 0);
-    const shares = userPosts.reduce((sum, p) => sum + (p.sharesCount || 0), 0);
+    const likes = combinedUserPosts.reduce((sum, p) => sum + (p.likesCount || 0), 0);
+    const comments = combinedUserPosts.reduce((sum, p) => sum + (p.commentsCount || 0), 0);
+    const shares = combinedUserPosts.reduce((sum, p) => sum + (p.sharesCount || 0), 0);
     const totalInteractions = likes + comments + shares;
     const avgPerPost =
-      userPosts.length > 0 ? (totalInteractions / userPosts.length).toFixed(1) : '0.0';
+      combinedUserPosts.length > 0 ? (totalInteractions / combinedUserPosts.length).toFixed(1) : '0.0';
     const topPost =
-      userPosts.length > 0
-        ? [...userPosts].sort(
+      combinedUserPosts.length > 0
+        ? [...combinedUserPosts].sort(
             (a, b) =>
               (b.likesCount || 0) +
               (b.commentsCount || 0) * 2 +
@@ -189,14 +243,14 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
           )[0]
         : null;
     return { likes, comments, shares, totalInteractions, avgPerPost, topPost };
-  }, [userPosts]);
+  }, [combinedUserPosts]);
 
   const savedPostsMerged = useMemo(() => {
     const byId = new Map<string, Post>();
     allPosts.forEach((p) => byId.set(p.id, p));
-    userPosts.forEach((p) => byId.set(p.id, p));
+    combinedUserPosts.forEach((p) => byId.set(p.id, p));
     return Array.from(byId.values()).filter((p) => savedPostIds.includes(p.id));
-  }, [allPosts, userPosts, savedPostIds]);
+  }, [allPosts, combinedUserPosts, savedPostIds]);
 
   if (profileLoading) {
     return (
@@ -230,10 +284,10 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   }
 
   const isFollowing = followingIds.includes(user.uid);
-  const isBlocked = blockedUserIds.includes(user.uid);
-  const canViewFullProfile = isOwn || isAdmin || !user.isPrivateAccount || isFollowing;
+  const canViewFullProfile = !isAnyBlocked && (isOwn || isAdmin || !user.isPrivateAccount || isFollowing);
 
   const handleProfileFollowClick = () => {
+    if (isAnyBlocked) return;
     if (!isOwn) {
       setUser((prev) =>
         prev
@@ -251,8 +305,8 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     tab === 'saved'
       ? savedPostsMerged
       : tab === 'media'
-      ? userPosts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0)
-      : userPosts;
+      ? combinedUserPosts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0)
+      : combinedUserPosts;
 
   return (
     <div className="space-y-5">
@@ -316,58 +370,73 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
                 </button>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={handleProfileFollowClick}
-                    className={`px-4 py-2 rounded-xl text-xs font-semibold min-h-[40px] ${
-                      isFollowing
-                        ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-                        : 'bg-violet-600 text-white hover:bg-violet-700'
-                    }`}
-                  >
-                    {isFollowing ? t('unfollow') : t('follow')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={messagingBusy}
-                    onClick={async () => {
-                      if (messagingBusy) return;
-                      setMessagingBusy(true);
-                      setMessageError('');
-                      try {
-                        await onMessageUser(user);
-                      } catch (err) {
-                        let friendly = t('messageStartError');
-                        if (err instanceof Error && err.message) {
-                          try {
-                            const parsed = JSON.parse(err.message) as { error?: string };
-                            friendly = parsed.error || err.message;
-                          } catch {
-                            friendly = err.message;
+                  {!isAnyBlocked && (
+                    <button
+                      type="button"
+                      onClick={handleProfileFollowClick}
+                      className={`px-4 py-2 rounded-xl text-xs font-semibold min-h-[40px] ${
+                        isFollowing
+                          ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                          : 'bg-violet-600 text-white hover:bg-violet-700'
+                      }`}
+                    >
+                      {isFollowing ? t('unfollow') : t('follow')}
+                    </button>
+                  )}
+                  {!isAnyBlocked && (
+                    <button
+                      type="button"
+                      disabled={messagingBusy}
+                      onClick={async () => {
+                        if (messagingBusy) return;
+                        setMessagingBusy(true);
+                        setMessageError('');
+                        try {
+                          await onMessageUser(user);
+                        } catch (err) {
+                          let friendly = t('messageStartError');
+                          if (err instanceof Error && err.message) {
+                            try {
+                              const parsed = JSON.parse(err.message) as { error?: string };
+                              friendly = parsed.error || err.message;
+                            } catch {
+                              friendly = err.message;
+                            }
                           }
+                          setMessageError(friendly);
+                        } finally {
+                          setMessagingBusy(false);
                         }
-                        setMessageError(friendly);
-                      } finally {
-                        setMessagingBusy(false);
-                      }
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 min-h-[40px]"
-                  >
-                    {messagingBusy ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <MessageSquare className="w-3.5 h-3.5" />
-                    )}
-                    <span>{messagingBusy ? t('openingChat') : t('navMessages')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onBlockUser(user.uid)}
-                    title={isBlocked ? t('unblockUser') : t('blockUser')}
-                    className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-rose-600 min-h-[40px]"
-                  >
-                    <Ban className="w-4 h-4" />
-                  </button>
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-800 dark:text-white hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-60 min-h-[40px]"
+                    >
+                      {messagingBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <MessageSquare className="w-3.5 h-3.5" />
+                      )}
+                      <span>{messagingBusy ? t('openingChat') : t('navMessages')}</span>
+                    </button>
+                  )}
+                  {isBlockedByMe ? (
+                    <button
+                      type="button"
+                      onClick={() => onBlockUser(user.uid)}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 min-h-[40px]"
+                    >
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>{t('unblockUser')}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onBlockUser(user.uid)}
+                      title={t('blockUser')}
+                      className="p-2 rounded-xl border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-rose-600 min-h-[40px]"
+                    >
+                      <Ban className="w-4 h-4" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => onReportUser(user.uid)}
@@ -452,7 +521,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800 flex items-center gap-6">
               <div>
                 <span className="font-bold text-slate-900 dark:text-white tabular-nums">
-                  {user.postsCount || userPosts.length}
+                  {user.postsCount || combinedUserPosts.length}
                 </span>{' '}
                 <span className="text-xs text-slate-500">{t('posts')}</span>
               </div>
@@ -498,7 +567,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               { label: t('likes'), val: creatorStats.likes },
               { label: t('comments'), val: creatorStats.comments },
               { label: t('shares'), val: creatorStats.shares },
-              { label: t('posts'), val: userPosts.length },
+              { label: t('posts'), val: combinedUserPosts.length },
             ].map((item) => (
               <div
                 key={item.label}
@@ -520,7 +589,26 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         </div>
       )}
 
-      {!canViewFullProfile ? (
+      {isAnyBlocked ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center space-y-3">
+          <div className="w-11 h-11 mx-auto rounded-full bg-rose-50 dark:bg-rose-950/40 flex items-center justify-center text-rose-500">
+            <Ban className="w-5 h-5" />
+          </div>
+          <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+            {t('blockedProfileTitle')}
+          </h2>
+          <p className="text-xs text-slate-500 max-w-sm mx-auto">{t('blockedProfileDesc')}</p>
+          {isBlockedByMe && (
+            <button
+              type="button"
+              onClick={() => onBlockUser(user.uid)}
+              className="px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-800 text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              {t('unblockUser')}
+            </button>
+          )}
+        </div>
+      ) : !canViewFullProfile ? (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center space-y-2">
           <div className="w-11 h-11 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500">
             <Lock className="w-5 h-5" />
@@ -883,6 +971,7 @@ export const FollowersFollowingView: React.FC<{
   initialTab: 'followers' | 'following';
   users: UserPublic[];
   myFollowingIds: string[];
+  blockedUserIds?: string[];
   isAdmin?: boolean;
   onToggleFollow: (uid: string) => void;
   onOpenProfile: (uid: string) => void;
@@ -892,6 +981,7 @@ export const FollowersFollowingView: React.FC<{
   initialTab,
   users,
   myFollowingIds,
+  blockedUserIds = [],
   isAdmin = false,
   onToggleFollow,
   onOpenProfile,
@@ -999,6 +1089,10 @@ export const FollowersFollowingView: React.FC<{
     users.find((u) => u.uid === targetUid) ||
     (profile && profile.uid === targetUid ? profile : null);
 
+  const isBlockedRestricted = Boolean(
+    profile?.uid !== targetUid && !isAdmin && blockedUserIds.includes(targetUid)
+  );
+
   const isPrivateRestricted = Boolean(
     targetUser?.isPrivateAccount &&
       profile?.uid !== targetUid &&
@@ -1062,6 +1156,14 @@ export const FollowersFollowingView: React.FC<{
             >
               {t('retry')}
             </button>
+          </div>
+        ) : isBlockedRestricted ? (
+          <div className="p-8 text-center space-y-2">
+            <Ban className="w-5 h-5 mx-auto text-rose-500" />
+            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+              {t('blockedProfileTitle')}
+            </p>
+            <p className="text-xs text-slate-500">{t('blockedProfileDesc')}</p>
           </div>
         ) : isPrivateRestricted ? (
           <div className="p-8 text-center space-y-2">

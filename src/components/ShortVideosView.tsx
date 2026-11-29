@@ -18,7 +18,7 @@ import { useLanguage } from '../context/LanguageContext';
 import {
   addPostComment,
   deletePostComment,
-  incrementPostShare,
+  recordPostShare,
   subscribePostComments,
   togglePostLike,
 } from '../services/vybeData';
@@ -63,7 +63,10 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentActionError, setCommentActionError] = useState('');
+  const [videoActionError, setVideoActionError] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const likingRef = useRef(false);
+  const sharingRef = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
   const onNeedUsersRef = useRef(onNeedUsers);
@@ -74,6 +77,7 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   useEffect(() => {
     setComments([]);
     setCommentActionError('');
+    setVideoActionError('');
   }, [current?.id]);
 
   useEffect(() => {
@@ -126,12 +130,41 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   };
 
   const handleLike = async () => {
-    if (!profile) return;
+    if (!profile || likingRef.current) return;
+    likingRef.current = true;
     const isLiked = likedIds.includes(current.id);
+    setVideoActionError('');
     setLikedIds((prev) =>
       isLiked ? prev.filter((id) => id !== current.id) : [...prev, current.id]
     );
-    await togglePostLike(current, profile, isLiked).catch(() => {});
+    try {
+      await togglePostLike(current, profile, isLiked);
+    } catch (err) {
+      setLikedIds((prev) =>
+        isLiked ? [...prev, current.id] : prev.filter((id) => id !== current.id)
+      );
+      setVideoActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    } finally {
+      likingRef.current = false;
+    }
+  };
+
+  const handleShare = async () => {
+    if (!profile || sharingRef.current) return;
+    sharingRef.current = true;
+    setVideoActionError('');
+    try {
+      await recordPostShare(current.id, profile.uid);
+      try {
+        await navigator.clipboard.writeText(`${window.location.origin}/?post=${current.id}`);
+      } catch {
+        // ignore clipboard restrictions
+      }
+    } catch (err) {
+      setVideoActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    } finally {
+      sharingRef.current = false;
+    }
   };
 
   const handleAddComment = async (e: React.FormEvent) => {
@@ -269,7 +302,8 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
 
             <button
               type="button"
-              onClick={() => incrementPostShare(current.id)}
+              onClick={handleShare}
+              aria-label={t('shares')}
               className="w-11 h-11 rounded-full bg-black/50 text-white flex items-center justify-center backdrop-blur-sm"
             >
               <Share2 className="w-5 h-5" />
@@ -402,6 +436,9 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
           </div>
         )}
       </div>
+      {videoActionError && (
+        <p className="mt-2 text-center text-xs text-rose-600">{videoActionError}</p>
+      )}
     </div>
   );
 };

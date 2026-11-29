@@ -19,7 +19,7 @@ import {
   checkPostLiked,
   deletePost,
   deletePostComment,
-  incrementPostShare,
+  recordPostShare,
   subscribePostComments,
   togglePostLike,
 } from '../services/vybeData';
@@ -82,10 +82,12 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [submittingComment, setSubmittingComment] = useState(false);
   const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
   const [commentActionError, setCommentActionError] = useState('');
+  const [postActionError, setPostActionError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [copiedShare, setCopiedShare] = useState(false);
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const likingRef = useRef(false);
+  const sharingRef = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
   const onNeedUsersRef = useRef(onNeedUsers);
@@ -96,6 +98,7 @@ export const PostCard: React.FC<PostCardProps> = ({
     setHasLoadedComments(false);
     setCommentsError('');
     setCommentActionError('');
+    setPostActionError('');
   }, [post.id]);
 
   useEffect(() => {
@@ -168,9 +171,10 @@ export const PostCard: React.FC<PostCardProps> = ({
     }
     try {
       await togglePostLike(post, profile, prev);
-    } catch {
+    } catch (err) {
       setLiked(prev);
       setLikesCount(post.likesCount || 0);
+      setPostActionError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       likingRef.current = false;
     }
@@ -219,18 +223,28 @@ export const PostCard: React.FC<PostCardProps> = ({
   };
 
   const handleShare = async () => {
-    setSharesCount((c) => c + 1);
-    recordPositiveInteraction(post.authorId, post.hashtags || [], 3);
-    await incrementPostShare(post.id).catch(() => {
-      setSharesCount(post.sharesCount || 0);
-    });
-    const shareUrl = `${window.location.origin}/?post=${post.id}`;
+    if (!profile || sharingRef.current) return;
+    sharingRef.current = true;
+    setPostActionError('');
     try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopiedShare(true);
-      setTimeout(() => setCopiedShare(false), 1800);
-    } catch {
-      // ignore clipboard restriction
+      const recorded = await recordPostShare(post.id, profile.uid);
+      if (recorded) {
+        setSharesCount((c) => c + 1);
+        recordPositiveInteraction(post.authorId, post.hashtags || [], 3);
+      }
+      const shareUrl = `${window.location.origin}/?post=${post.id}`;
+      try {
+        await navigator.clipboard.writeText(shareUrl);
+        setCopiedShare(true);
+        setTimeout(() => setCopiedShare(false), 1800);
+      } catch {
+        // ignore clipboard restriction
+      }
+    } catch (err) {
+      setSharesCount(post.sharesCount || 0);
+      setPostActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    } finally {
+      sharingRef.current = false;
     }
   };
 
@@ -319,7 +333,13 @@ export const PostCard: React.FC<PostCardProps> = ({
                         type="button"
                         onClick={async () => {
                           setMenuOpen(false);
-                          if (profile) await deletePost(post.id, post.authorId, profile.uid);
+                          if (!profile) return;
+                          setPostActionError('');
+                          try {
+                            await deletePost(post.id, post.authorId, profile.uid);
+                          } catch (err) {
+                            setPostActionError(err instanceof Error ? err.message : t('errorGeneric'));
+                          }
                         }}
                         className="w-full px-3.5 py-2 text-start text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 flex items-center gap-2"
                       >
@@ -492,6 +512,10 @@ export const PostCard: React.FC<PostCardProps> = ({
             <span className="hidden sm:inline">{isSaved ? t('savedPost') : t('savePost')}</span>
           </button>
         </div>
+
+        {postActionError && (
+          <p className="mt-2 text-xs text-rose-600">{postActionError}</p>
+        )}
 
         {/* Comments Drawer */}
         {commentsOpen && (

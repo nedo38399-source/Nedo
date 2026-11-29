@@ -161,18 +161,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setError('');
     try {
       const canReadUsers = isSuperAdmin || hasPermission('manage_users');
+      const partialFailures: string[] = [];
+      const captureList = async <T,>(label: string, fn: () => Promise<T[]>): Promise<T[]> => {
+        try {
+          return await fn();
+        } catch (err) {
+          partialFailures.push(
+            err instanceof Error && err.message ? `${label}: ${err.message}` : label
+          );
+          return [];
+        }
+      };
+
       const [uList, rList, vList, apList, aList, logList, staffList, appCfg] = await Promise.all([
-        canReadUsers ? adminListAllUsers().catch(() => []) : Promise.resolve([]),
-        hasPermission('moderate_reports') ? adminListReports().catch(() => []) : Promise.resolve([]),
+        canReadUsers ? captureList('users', adminListAllUsers) : Promise.resolve([]),
+        hasPermission('moderate_reports') ? captureList('reports', adminListReports) : Promise.resolve([]),
         hasPermission('review_verifications')
-          ? adminListVerificationRequests().catch(() => [])
+          ? captureList('verifications', adminListVerificationRequests)
           : Promise.resolve([]),
-        hasPermission('review_appeals') ? adminListAppeals().catch(() => []) : Promise.resolve([]),
-        hasPermission('manage_ads') ? adminListAds().catch(() => []) : Promise.resolve([]),
+        hasPermission('review_appeals') ? captureList('appeals', adminListAppeals) : Promise.resolve([]),
+        hasPermission('manage_ads') ? captureList('ads', adminListAds) : Promise.resolve([]),
         hasPermission('view_audit_logs')
-          ? adminListAuditLogs(80).catch(() => [])
+          ? captureList('audit_logs', () => adminListAuditLogs(80))
           : Promise.resolve([]),
-        canReadUsers ? adminListStaffRoles().catch(() => []) : Promise.resolve([]),
+        canReadUsers ? captureList('admins', adminListStaffRoles) : Promise.resolve([]),
         getGlobalAppSettings(),
       ]);
       setUsers(uList);
@@ -190,10 +202,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           setFeaturedHashtagsInput(appCfg.featuredHashtags.join(', '));
         }
       }
+      if (partialFailures.length > 0) {
+        setError(`${t('partialLoadWarning')} (${partialFailures.join('; ')})`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : t('errorGeneric'));
     }
-  }, [isAdmin, hasPermission, t]);
+  }, [isAdmin, isSuperAdmin, hasPermission, t]);
 
   useEffect(() => {
     loadAdminData();
@@ -475,7 +490,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   type="button"
                   disabled={busyAction}
                   onClick={async () => {
+                    if (busyAction) return;
                     setBusyAction(true);
+                    setError('');
                     try {
                       await adminUpdateUserModeration(
                         suspendTarget.uid,
@@ -485,11 +502,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       setSuspendTarget(null);
                       setSuspendReason('');
                       await loadAdminData();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : t('errorGeneric'));
                     } finally {
                       setBusyAction(false);
                     }
                   }}
-                  className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                  className="px-4 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
                 >
                   Confirm Suspension
                 </button>
@@ -534,15 +553,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        await adminUpdateUserModeration(
-                          u.uid,
-                          { isVerified: !u.isVerified },
-                          actorContext
-                        );
-                        await loadAdminData();
+                        if (busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminUpdateUserModeration(
+                            u.uid,
+                            { isVerified: !u.isVerified },
+                            actorContext
+                          );
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-60"
                     >
                       <BadgeCheck className="w-3.5 h-3.5 text-blue-600" />
                       <span>{u.isVerified ? 'Unverify' : t('verifyUser')}</span>
@@ -550,20 +579,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {!targetIsSuperAdmin && (
                       <button
                         type="button"
+                        disabled={busyAction}
                         onClick={async () => {
                           if (u.isSuspended) {
-                            await adminUpdateUserModeration(
-                              u.uid,
-                              { isSuspended: false },
-                              actorContext
-                            );
-                            await loadAdminData();
+                            if (busyAction) return;
+                            setBusyAction(true);
+                            setError('');
+                            try {
+                              await adminUpdateUserModeration(
+                                u.uid,
+                                { isSuspended: false },
+                                actorContext
+                              );
+                              await loadAdminData();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : t('errorGeneric'));
+                            } finally {
+                              setBusyAction(false);
+                            }
                           } else {
                             setSuspendTarget(u);
                             setSuspendReason('');
                           }
                         }}
-                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium ${
+                        className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-medium disabled:opacity-60 ${
                           u.isSuspended
                             ? 'bg-emerald-600 text-white'
                             : 'bg-rose-600 text-white'
@@ -604,22 +643,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {r.targetType === 'post' && hasPermission('manage_content') && (
                       <button
                         type="button"
+                        disabled={busyAction}
                         onClick={async () => {
-                          if (!profile) return;
-                          await deletePost(r.targetId, '', profile.uid).catch(() => {});
-                          if (actorContext) {
-                            await logAdminAction({
-                              actor: actorContext,
-                              action: 'remove_reported_post',
-                              targetType: 'post',
-                              targetId: r.targetId,
-                              summary: `Removed reported post ${r.targetId}`,
-                            });
+                          if (!profile || busyAction) return;
+                          setBusyAction(true);
+                          setError('');
+                          try {
+                            await deletePost(r.targetId, '', profile.uid);
+                            if (actorContext) {
+                              await logAdminAction({
+                                actor: actorContext,
+                                action: 'remove_reported_post',
+                                targetType: 'post',
+                                targetId: r.targetId,
+                                summary: `Removed reported post ${r.targetId}`,
+                              });
+                            }
+                            await adminResolveReport(r.id, 'resolved', profile.uid, actorContext);
+                            await loadAdminData();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : t('errorGeneric'));
+                          } finally {
+                            setBusyAction(false);
                           }
-                          await adminResolveReport(r.id, 'resolved', profile.uid, actorContext);
-                          await loadAdminData();
                         }}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-medium disabled:opacity-60"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                         <span>{t('removeContent')}</span>
@@ -627,24 +675,42 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     )}
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        if (!profile) return;
-                        await adminResolveReport(r.id, 'resolved', profile.uid, actorContext);
-                        await loadAdminData();
+                        if (!profile || busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminResolveReport(r.id, 'resolved', profile.uid, actorContext);
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-60"
                     >
                       <CheckCircle className="w-3.5 h-3.5 text-emerald-600" />
                       <span>{t('resolveReport')}</span>
                     </button>
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        if (!profile) return;
-                        await adminResolveReport(r.id, 'dismissed', profile.uid, actorContext);
-                        await loadAdminData();
+                        if (!profile || busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminResolveReport(r.id, 'dismissed', profile.uid, actorContext);
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium"
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-60"
                     >
                       <XCircle className="w-3.5 h-3.5 text-slate-500" />
                       <span>{t('dismissReport')}</span>
@@ -709,31 +775,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        await adminReviewVerificationRequest({
-                          request: req,
-                          decision: 'approved',
-                          reviewerNote: reviewNotes[req.id],
-                          actor: actorContext,
-                        });
-                        await loadAdminData();
+                        if (busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminReviewVerificationRequest({
+                            request: req,
+                            decision: 'approved',
+                            reviewerNote: reviewNotes[req.id],
+                            actor: actorContext,
+                          });
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold disabled:opacity-60"
                     >
                       Approve & Verify
                     </button>
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        await adminReviewVerificationRequest({
-                          request: req,
-                          decision: 'rejected',
-                          reviewerNote: reviewNotes[req.id],
-                          actor: actorContext,
-                        });
-                        await loadAdminData();
+                        if (busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminReviewVerificationRequest({
+                            request: req,
+                            decision: 'rejected',
+                            reviewerNote: reviewNotes[req.id],
+                            actor: actorContext,
+                          });
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                      className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
                     >
                       Decline
                     </button>
@@ -793,31 +879,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     />
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        await adminReviewAppeal({
-                          appeal: apl,
-                          decision: 'approved',
-                          reviewerNote: reviewNotes[apl.id],
-                          actor: actorContext,
-                        });
-                        await loadAdminData();
+                        if (busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminReviewAppeal({
+                            appeal: apl,
+                            decision: 'approved',
+                            reviewerNote: reviewNotes[apl.id],
+                            actor: actorContext,
+                          });
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold"
+                      className="px-3.5 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold disabled:opacity-60"
                     >
                       Approve & Restore
                     </button>
                     <button
                       type="button"
+                      disabled={busyAction}
                       onClick={async () => {
-                        await adminReviewAppeal({
-                          appeal: apl,
-                          decision: 'rejected',
-                          reviewerNote: reviewNotes[apl.id],
-                          actor: actorContext,
-                        });
-                        await loadAdminData();
+                        if (busyAction) return;
+                        setBusyAction(true);
+                        setError('');
+                        try {
+                          await adminReviewAppeal({
+                            appeal: apl,
+                            decision: 'rejected',
+                            reviewerNote: reviewNotes[apl.id],
+                            actor: actorContext,
+                          });
+                          await loadAdminData();
+                        } catch (err) {
+                          setError(err instanceof Error ? err.message : t('errorGeneric'));
+                        } finally {
+                          setBusyAction(false);
+                        }
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+                      className="px-3.5 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
                     >
                       Uphold Decision
                     </button>
@@ -863,20 +969,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </span>
                 <button
                   type="button"
+                  disabled={busyAction}
                   onClick={async () => {
-                    await updateMarketplaceProductStatus(p.id, 'removed');
-                    if (actorContext) {
-                      await logAdminAction({
-                        actor: actorContext,
-                        action: 'remove_marketplace_product',
-                        targetType: 'product',
-                        targetId: p.id,
-                        summary: `Removed marketplace listing "${p.title}"`,
-                      });
+                    if (busyAction) return;
+                    setBusyAction(true);
+                    setError('');
+                    try {
+                      await updateMarketplaceProductStatus(p.id, 'removed');
+                      if (actorContext) {
+                        await logAdminAction({
+                          actor: actorContext,
+                          action: 'remove_marketplace_product',
+                          targetType: 'product',
+                          targetId: p.id,
+                          summary: `Removed marketplace listing "${p.title}"`,
+                        });
+                      }
+                      await loadAdminData();
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : t('errorGeneric'));
+                    } finally {
+                      setBusyAction(false);
                     }
-                    await loadAdminData();
                   }}
-                  className="text-rose-600 hover:underline shrink-0"
+                  className="text-rose-600 hover:underline disabled:opacity-60 shrink-0"
                 >
                   {t('removeContent')}
                 </button>
@@ -892,21 +1008,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <form
             onSubmit={async (e) => {
               e.preventDefault();
-              await adminCreateAd(
-                {
-                  sponsorName,
-                  title: adTitle,
-                  body: adBody,
-                  ctaLabel: adCta,
-                  targetUrl: adUrl,
-                  budget: Number(adBudget) || 0,
-                },
-                actorContext
-              );
-              setSponsorName('');
-              setAdTitle('');
-              setAdBody('');
-              await loadAdminData();
+              if (busyAction) return;
+              setBusyAction(true);
+              setError('');
+              try {
+                await adminCreateAd(
+                  {
+                    sponsorName,
+                    title: adTitle,
+                    body: adBody,
+                    ctaLabel: adCta,
+                    targetUrl: adUrl,
+                    budget: Number(adBudget) || 0,
+                  },
+                  actorContext
+                );
+                setSponsorName('');
+                setAdTitle('');
+                setAdBody('');
+                await loadAdminData();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : t('errorGeneric'));
+              } finally {
+                setBusyAction(false);
+              }
             }}
             className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-3"
           >
@@ -963,9 +1088,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             />
             <button
               type="submit"
-              className="w-full py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold min-h-[40px]"
+              disabled={busyAction}
+              className="w-full py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold disabled:opacity-60 min-h-[40px]"
             >
-              {t('createAd')}
+              {busyAction ? t('loading') : t('createAd')}
             </button>
           </form>
 
@@ -995,15 +1121,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <button
                     type="button"
+                    disabled={busyAction}
                     onClick={async () => {
-                      await adminToggleAdStatus(
-                        ad.id,
-                        ad.status === 'active' ? 'paused' : 'active',
-                        actorContext
-                      );
-                      await loadAdminData();
+                      if (busyAction) return;
+                      setBusyAction(true);
+                      setError('');
+                      try {
+                        await adminToggleAdStatus(
+                          ad.id,
+                          ad.status === 'active' ? 'paused' : 'active',
+                          actorContext
+                        );
+                        await loadAdminData();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : t('errorGeneric'));
+                      } finally {
+                        setBusyAction(false);
+                      }
                     }}
-                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium shrink-0"
+                    className="px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium disabled:opacity-60 shrink-0"
                   >
                     {ad.status === 'active' ? 'Pause' : 'Activate'}
                   </button>
@@ -1061,30 +1197,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           )}
           <button
             type="button"
+            disabled={busyAction}
             onClick={async () => {
-              if (!profile) return;
-              const tags = featuredHashtagsInput
-                .split(',')
-                .map((s) => s.trim().replace(/^#/, ''))
-                .filter(Boolean)
-                .slice(0, 20);
-              await adminSaveAppSettings(
-                {
-                  maintenanceMode,
-                  allowRegistrations,
-                  monetizationEnabled,
-                  featuredHashtags: tags,
-                },
-                profile.uid,
-                actorContext
-              );
-              setSettingsSaved(true);
-              setTimeout(() => setSettingsSaved(false), 2500);
-              await loadAdminData();
+              if (!profile || busyAction) return;
+              setBusyAction(true);
+              setError('');
+              try {
+                const tags = featuredHashtagsInput
+                  .split(',')
+                  .map((s) => s.trim().replace(/^#/, ''))
+                  .filter(Boolean)
+                  .slice(0, 20);
+                await adminSaveAppSettings(
+                  {
+                    maintenanceMode,
+                    allowRegistrations,
+                    monetizationEnabled,
+                    featuredHashtags: tags,
+                  },
+                  profile.uid,
+                  actorContext
+                );
+                setSettingsSaved(true);
+                setTimeout(() => setSettingsSaved(false), 2500);
+                await loadAdminData();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : t('errorGeneric'));
+              } finally {
+                setBusyAction(false);
+              }
             }}
-            className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold min-h-[40px]"
+            className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold disabled:opacity-60 min-h-[40px]"
           >
-            {t('save')}
+            {busyAction ? t('loading') : t('save')}
           </button>
         </div>
       )}
@@ -1131,6 +1276,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               const targetUser = users.find((u) => u.uid === roleTargetUid);
               if (!targetUser) return;
               setBusyAction(true);
+              setError('');
               try {
                 await superAdminGrantOrUpdateRole({
                   targetUser,
@@ -1140,6 +1286,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 });
                 setRoleTargetUid('');
                 await loadAdminData();
+              } catch (err) {
+                setError(err instanceof Error ? err.message : t('errorGeneric'));
               } finally {
                 setBusyAction(false);
               }
@@ -1261,15 +1409,25 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     {!isRoot && actorContext && (
                       <button
                         type="button"
+                        disabled={busyAction}
                         onClick={async () => {
-                          await superAdminRevokeRole(
-                            staff.uid,
-                            staff.username || staff.uid,
-                            actorContext
-                          );
-                          await loadAdminData();
+                          if (busyAction) return;
+                          setBusyAction(true);
+                          setError('');
+                          try {
+                            await superAdminRevokeRole(
+                              staff.uid,
+                              staff.username || staff.uid,
+                              actorContext
+                            );
+                            await loadAdminData();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : t('errorGeneric'));
+                          } finally {
+                            setBusyAction(false);
+                          }
                         }}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-medium"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-50 dark:bg-rose-950/40 text-rose-600 text-xs font-medium disabled:opacity-60"
                       >
                         <UserMinus className="w-3.5 h-3.5" />
                         <span>Revoke</span>

@@ -269,6 +269,13 @@ export const translations = {
     startConversationPrompt: 'Say hello to start the conversation!',
     allConversations: 'All conversations',
     blockedCannotMessage: 'Unblock this user to send messages.',
+    blockedProfileTitle: 'Account blocked',
+    blockedProfileDesc: 'Direct messages, interactions, and profile content are hidden while blocking is active.',
+    blockedByOtherNotice: 'You cannot send messages to this user.',
+    blockedSellerNotice: 'You cannot contact this seller while blocking is active.',
+    shareAlreadyRecorded: 'Link copied!',
+    partialLoadWarning: 'Some moderation records could not be loaded.',
+    removedItemNotice: 'Removed by moderation',
   },
   ar: {
     appName: 'VYBE',
@@ -540,6 +547,13 @@ export const translations = {
     startConversationPrompt: 'أرسل تحية لبدء المحادثة!',
     allConversations: 'كل المحادثات',
     blockedCannotMessage: 'ألغِ حظر هذا المستخدم لإرسال الرسائل.',
+    blockedProfileTitle: 'حساب محظور',
+    blockedProfileDesc: 'تم إخفاء الرسائل المباشرة والتفاعلات ومحتوى الملف الشخصي أثناء تفعيل الحظر.',
+    blockedByOtherNotice: 'لا يمكنك إرسال رسائل إلى هذا المستخدم.',
+    blockedSellerNotice: 'لا يمكنك مراسلة هذا البائع أثناء تفعيل الحظر.',
+    shareAlreadyRecorded: 'تم نسخ الرابط!',
+    partialLoadWarning: 'تعذر تحميل بعض سجلات الإشراف.',
+    removedItemNotice: 'تمت إزالته من قِبل الإشراف',
   },
 } as const;
 

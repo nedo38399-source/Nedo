@@ -24,12 +24,14 @@ import type {
   Advertisement,
   AppSettings,
   AuditLogEntry,
+  BlockRecord,
   Community,
   CommunityMember,
   ContentAppeal,
   Conversation,
   DirectMessage,
   FollowRecord,
+  FollowerPostIndex,
   MarketplaceProduct,
   NotificationItem,
   NotificationPrefs,
@@ -311,6 +313,131 @@ export async function updateUserPrivateSettings(
 }
 
 // ---------------------------------------------------------------------------
+// Blocking
+// ---------------------------------------------------------------------------
+export async function isPairBlocked(uidA: string, uidB: string): Promise<boolean> {
+  if (!uidA || !uidB || uidA === uidB) return false;
+  try {
+    const [ab, ba] = await Promise.all([
+      getDoc(doc(db, 'blocks', `${uidA}_${uidB}`)).catch(() => null),
+      getDoc(doc(db, 'blocks', `${uidB}_${uidA}`)).catch(() => null),
+    ]);
+    return Boolean(ab?.exists() || ba?.exists());
+  } catch {
+    return false;
+  }
+}
+
+export async function toggleUserBlock(
+  myUid: string,
+  targetUid: string,
+  currentBlockedIds: string[],
+  currentlyBlocked: boolean
+): Promise<boolean> {
+  if (!myUid || !targetUid || myUid === targetUid) {
+    throw new Error('Cannot block your own account.');
+  }
+  const blockId = `${myUid}_${targetUid}`;
+  const path = `blocks/${blockId}`;
+  const nextBlockedIds = currentlyBlocked
+    ? currentBlockedIds.filter((id) => id !== targetUid)
+    : Array.from(new Set([...currentBlockedIds, targetUid])).slice(0, 200);
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'users', myUid, 'private', 'info'), {
+      blockedUserIds: nextBlockedIds,
+      updatedAt: serverTimestamp(),
+    });
+    if (currentlyBlocked) {
+      batch.delete(doc(db, 'blocks', blockId));
+    } else {
+      batch.set(doc(db, 'blocks', blockId), {
+        blockerId: myUid,
+        blockedId: targetUid,
+        createdAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return !currentlyBlocked;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeUserBlocks(
+  myUid: string,
+  onData: (data: { blockedByMeIds: string[]; blockedMeIds: string[] }) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!myUid) {
+    onData({ blockedByMeIds: [], blockedMeIds: [] });
+    return () => {};
+  }
+  let blockedByMeIds: string[] = [];
+  let blockedMeIds: string[] = [];
+  const emit = () => {
+    onData({ blockedByMeIds, blockedMeIds });
+  };
+
+  const unsubOut = onSnapshot(
+    query(collection(db, 'blocks'), where('blockerId', '==', myUid), limit(200)),
+    (snap) => {
+      blockedByMeIds = snap.docs
+        .map((d) => (d.data() as BlockRecord).blockedId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      emit();
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  const unsubIn = onSnapshot(
+    query(collection(db, 'blocks'), where('blockedId', '==', myUid), limit(200)),
+    (snap) => {
+      blockedMeIds = snap.docs
+        .map((d) => (d.data() as BlockRecord).blockerId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+      emit();
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    unsubOut();
+    unsubIn();
+  };
+}
+
+export async function ensureLegacyBlocksSynced(
+  myUid: string,
+  legacyBlockedIds: string[]
+): Promise<void> {
+  if (!myUid || !Array.isArray(legacyBlockedIds) || legacyBlockedIds.length === 0) return;
+  const uniqueIds = Array.from(new Set(legacyBlockedIds.filter((id) => id && id !== myUid)));
+  await Promise.all(
+    uniqueIds.map(async (targetUid) => {
+      try {
+        const ref = doc(db, 'blocks', `${myUid}_${targetUid}`);
+        const snap = await getDoc(ref);
+        if (!snap.exists()) {
+          await setDoc(ref, {
+            blockerId: myUid,
+            blockedId: targetUid,
+            createdAt: serverTimestamp(),
+          });
+        }
+      } catch {
+        // Ignore if already exists or unavailable
+      }
+    })
+  );
+}
+
+// ---------------------------------------------------------------------------
 // Follows
 // ---------------------------------------------------------------------------
 export async function toggleFollowUser(
@@ -323,13 +450,21 @@ export async function toggleFollowUser(
   const followRef = doc(db, 'follows', followId);
   const targetRef = doc(db, 'users', target.uid);
   const followerRef = doc(db, 'users', follower.uid);
+  const blockOutRef = doc(db, 'blocks', `${follower.uid}_${target.uid}`);
+  const blockInRef = doc(db, 'blocks', `${target.uid}_${follower.uid}`);
   try {
     const nowFollowing = await runTransaction(db, async (tx) => {
-      const [followSnap, targetSnap, followerSnap] = await Promise.all([
+      const [followSnap, targetSnap, followerSnap, blockOutSnap, blockInSnap] = await Promise.all([
         tx.get(followRef),
         tx.get(targetRef),
         tx.get(followerRef),
+        tx.get(blockOutRef),
+        tx.get(blockInRef),
       ]);
+
+      if (!currentlyFollowing && (blockOutSnap.exists() || blockInSnap.exists())) {
+        throw new Error('You cannot follow this account because blocking is active.');
+      }
 
       const currentTargetFollowers = targetSnap.exists()
         ? Number(targetSnap.data().followersCount ?? 0)
@@ -352,6 +487,7 @@ export async function toggleFollowUser(
         if (followerSnap.exists() && currentFollowerFollowing > 0) {
           tx.update(followerRef, {
             followingCount: currentFollowerFollowing - 1,
+            lastFollowTargetId: target.uid,
             updatedAt: serverTimestamp(),
           });
         }
@@ -374,6 +510,7 @@ export async function toggleFollowUser(
         if (followerSnap.exists()) {
           tx.update(followerRef, {
             followingCount: currentFollowerFollowing + 1,
+            lastFollowTargetId: target.uid,
             updatedAt: serverTimestamp(),
           });
         }
@@ -611,6 +748,142 @@ export function subscribeUserPosts(
   };
 }
 
+export async function fetchFollowerPostsForUser(
+  authorId: string,
+  max = 30
+): Promise<Post[]> {
+  if (!authorId) return [];
+  try {
+    let entries: FollowerPostIndex[] = [];
+    try {
+      const snap = await getDocs(
+        query(
+          collection(db, 'users', authorId, 'follower_posts'),
+          orderBy('createdAt', 'desc'),
+          limit(max)
+        )
+      );
+      entries = snap.docs.map((d) => d.data() as FollowerPostIndex);
+    } catch (err) {
+      if (isIndexOrPreconditionError(err)) {
+        const fallbackSnap = await getDocs(
+          query(collection(db, 'users', authorId, 'follower_posts'), limit(Math.max(max, 60)))
+        );
+        entries = fallbackSnap.docs
+          .map((d) => d.data() as FollowerPostIndex)
+          .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+          .slice(0, max);
+      } else {
+        throw err;
+      }
+    }
+
+    const hydrated = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          return await getPostById(entry.postId);
+        } catch {
+          return null;
+        }
+      })
+    );
+    return hydrated.filter((p): p is Post => p !== null);
+  } catch {
+    return [];
+  }
+}
+
+export function subscribeFollowerPostsForUser(
+  authorId: string,
+  max: number,
+  onData: (posts: Post[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  if (!authorId) {
+    onData([]);
+    return () => {};
+  }
+  const q = query(
+    collection(db, 'users', authorId, 'follower_posts'),
+    orderBy('createdAt', 'desc'),
+    limit(max)
+  );
+  let disposed = false;
+  let seq = 0;
+  let activeUnsub: () => void = () => {};
+
+  const hydrateEntries = async (entries: FollowerPostIndex[]) => {
+    const currentSeq = ++seq;
+    const hydrated = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          return await getPostById(entry.postId);
+        } catch {
+          return null;
+        }
+      })
+    );
+    if (!disposed && currentSeq === seq) {
+      onData(hydrated.filter((p): p is Post => p !== null));
+    }
+  };
+
+  activeUnsub = onSnapshot(
+    q,
+    (snap) => {
+      const entries = snap.docs.map((d) => d.data() as FollowerPostIndex);
+      void hydrateEntries(entries);
+    },
+    (err) => {
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        const fallbackQ = query(
+          collection(db, 'users', authorId, 'follower_posts'),
+          limit(Math.max(max, 60))
+        );
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const entries = snap.docs
+              .map((d) => d.data() as FollowerPostIndex)
+              .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+              .slice(0, max);
+            void hydrateEntries(entries);
+          },
+          (fallbackErr) => {
+            if (onError) onError(fallbackErr);
+          }
+        );
+        return;
+      }
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
+}
+
+export async function fetchFollowerFeedPosts(
+  followingIds: string[],
+  myUid: string,
+  blockedIds: string[] = [],
+  maxPerAuthor = 15
+): Promise<Post[]> {
+  const blockedSet = new Set(blockedIds);
+  const targetAuthors = Array.from(
+    new Set(followingIds.filter((id) => id && id !== myUid && !blockedSet.has(id)))
+  ).slice(0, 25);
+  if (targetAuthors.length === 0) return [];
+  const perAuthor = await Promise.all(
+    targetAuthors.map((authorId) => fetchFollowerPostsForUser(authorId, maxPerAuthor))
+  );
+  return perAuthor
+    .flat()
+    .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt));
+}
+
 export async function createPost(params: {
   author: UserPublic;
   type: PostType;
@@ -631,6 +904,9 @@ export async function createPost(params: {
     params.author.displayName && params.author.displayName.trim().length >= 1
       ? params.author.displayName.trim().slice(0, 60)
       : safeUsername;
+  const postRef = doc(db, 'posts', postId);
+  const userRef = doc(db, 'users', params.author.uid);
+  const followerIndexRef = doc(db, 'users', params.author.uid, 'follower_posts', postId);
   try {
     const payload: Record<string, unknown> = {
       authorId: params.author.uid,
@@ -655,11 +931,26 @@ export async function createPost(params: {
     }
     if (params.communityId) payload.communityId = params.communityId;
 
-    await setDoc(doc(db, 'posts', postId), payload);
-    await updateDoc(doc(db, 'users', params.author.uid), {
-      postsCount: increment(1),
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    await runTransaction(db, async (tx) => {
+      const userSnap = await tx.get(userRef);
+      tx.set(postRef, payload);
+      if (params.privacy === 'followers') {
+        tx.set(followerIndexRef, {
+          postId,
+          authorId: params.author.uid,
+          privacy: 'followers',
+          createdAt: serverTimestamp(),
+        });
+      }
+      if (userSnap.exists()) {
+        const currentPosts = Number(userSnap.data().postsCount ?? 0);
+        tx.update(userRef, {
+          postsCount: currentPosts + 1,
+          lastPostId: postId,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
     return postId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -671,16 +962,42 @@ export async function updatePost(
   updates: { content: string; privacy: PostPrivacy; mediaUrls?: string[] }
 ): Promise<void> {
   const path = `posts/${postId}`;
+  const postRef = doc(db, 'posts', postId);
   try {
-    const payload: Record<string, unknown> = {
-      content: updates.content.slice(0, 2000),
-      hashtags: extractHashtags(updates.content),
-      mentions: extractMentions(updates.content),
-      privacy: updates.privacy,
-      updatedAt: serverTimestamp(),
-    };
-    if (updates.mediaUrls) payload.mediaUrls = updates.mediaUrls.slice(0, 6);
-    await updateDoc(doc(db, 'posts', postId), payload);
+    await runTransaction(db, async (tx) => {
+      const postSnap = await tx.get(postRef);
+      if (!postSnap.exists()) {
+        throw new Error('Post no longer exists.');
+      }
+      const authorId = String(postSnap.data().authorId || '');
+      const followerIndexRef = authorId
+        ? doc(db, 'users', authorId, 'follower_posts', postId)
+        : null;
+      const followerIndexSnap = followerIndexRef ? await tx.get(followerIndexRef) : null;
+
+      const payload: Record<string, unknown> = {
+        content: updates.content.slice(0, 2000),
+        hashtags: extractHashtags(updates.content),
+        mentions: extractMentions(updates.content),
+        privacy: updates.privacy,
+        updatedAt: serverTimestamp(),
+      };
+      if (updates.mediaUrls) payload.mediaUrls = updates.mediaUrls.slice(0, 6);
+      tx.update(postRef, payload);
+
+      if (followerIndexRef && authorId) {
+        if (updates.privacy === 'followers') {
+          tx.set(followerIndexRef, {
+            postId,
+            authorId,
+            privacy: 'followers',
+            createdAt: serverTimestamp(),
+          });
+        } else if (followerIndexSnap?.exists()) {
+          tx.delete(followerIndexRef);
+        }
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -688,16 +1005,40 @@ export async function updatePost(
 
 export async function deletePost(postId: string, authorId: string, currentUserId: string): Promise<void> {
   const path = `posts/${postId}`;
+  const postRef = doc(db, 'posts', postId);
   try {
-    await deleteDoc(doc(db, 'posts', postId));
-    if (authorId === currentUserId) {
-      const userSnap = await getDoc(doc(db, 'users', authorId));
-      const count = userSnap.exists() ? (userSnap.data().postsCount || 0) : 0;
-      await updateDoc(doc(db, 'users', authorId), {
-        postsCount: Math.max(0, count - 1),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runTransaction(db, async (tx) => {
+      const postSnap = await tx.get(postRef);
+      if (!postSnap.exists()) {
+        return;
+      }
+      const resolvedAuthorId = String(postSnap.data().authorId || authorId || '');
+      const followerIndexRef = resolvedAuthorId
+        ? doc(db, 'users', resolvedAuthorId, 'follower_posts', postId)
+        : null;
+      const shouldUpdateAuthorCount = Boolean(resolvedAuthorId && resolvedAuthorId === currentUserId);
+      const userRef = shouldUpdateAuthorCount ? doc(db, 'users', resolvedAuthorId) : null;
+
+      const [followerIndexSnap, userSnap] = await Promise.all([
+        followerIndexRef ? tx.get(followerIndexRef) : Promise.resolve(null),
+        userRef ? tx.get(userRef) : Promise.resolve(null),
+      ]);
+
+      tx.delete(postRef);
+      if (followerIndexRef && followerIndexSnap?.exists()) {
+        tx.delete(followerIndexRef);
+      }
+      if (userRef && userSnap?.exists()) {
+        const currentCount = Number(userSnap.data().postsCount ?? 0);
+        if (currentCount > 0) {
+          tx.update(userRef, {
+            postsCount: currentCount - 1,
+            lastPostId: postId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -772,15 +1113,35 @@ export async function togglePostLike(
   }
 }
 
-export async function incrementPostShare(postId: string): Promise<void> {
-  const path = `posts/${postId}`;
+export async function recordPostShare(postId: string, actorUid: string): Promise<boolean> {
+  if (!actorUid) {
+    throw new Error('Sign in to share posts.');
+  }
+  const path = `posts/${postId}/shares/${actorUid}`;
+  const shareRef = doc(db, 'posts', postId, 'shares', actorUid);
+  const postRef = doc(db, 'posts', postId);
   try {
-    await updateDoc(doc(db, 'posts', postId), {
-      sharesCount: increment(1),
-      updatedAt: serverTimestamp(),
+    return await runTransaction(db, async (tx) => {
+      const [shareSnap, postSnap] = await Promise.all([tx.get(shareRef), tx.get(postRef)]);
+      if (!postSnap.exists()) {
+        throw new Error('Post no longer exists.');
+      }
+      if (shareSnap.exists()) {
+        return false;
+      }
+      const currentShares = Number(postSnap.data().sharesCount ?? 0);
+      tx.set(shareRef, {
+        userId: actorUid,
+        createdAt: serverTimestamp(),
+      });
+      tx.update(postRef, {
+        sharesCount: currentShares + 1,
+        updatedAt: serverTimestamp(),
+      });
+      return true;
     });
   } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, path);
+    handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
 
@@ -889,33 +1250,19 @@ export async function addPostComment(
   }
 
   try {
-    try {
-      await runTransaction(db, async (tx) => {
-        const postSnap = await tx.get(postRef);
-        if (!postSnap.exists()) {
-          throw new Error('Post no longer exists.');
-        }
-        const currentCount = Number(postSnap.data().commentsCount ?? 0);
-        tx.set(commentRef, payload);
-        tx.update(postRef, {
-          commentsCount: currentCount + 1,
-          updatedAt: serverTimestamp(),
-        });
-      });
-    } catch (txErr) {
-      const code = (txErr as { code?: string })?.code;
-      // Fallback for legacy posts whose parent document lacks fields required by isValidPost() on counter updates:
-      // still persist the comment subdocument cleanly (enforced independently by comments/{commentId} rules).
-      if (code === 'permission-denied' || code === 'invalid-argument') {
-        const postSnap = await getDoc(postRef);
-        if (!postSnap.exists()) {
-          throw new Error('Post no longer exists.');
-        }
-        await setDoc(commentRef, payload);
-      } else {
-        throw txErr;
+    await runTransaction(db, async (tx) => {
+      const postSnap = await tx.get(postRef);
+      if (!postSnap.exists()) {
+        throw new Error('Post no longer exists.');
       }
-    }
+      const currentCount = Number(postSnap.data().commentsCount ?? 0);
+      tx.set(commentRef, payload);
+      tx.update(postRef, {
+        commentsCount: currentCount + 1,
+        lastCommentId: commentId,
+        updatedAt: serverTimestamp(),
+      });
+    });
 
     if (post.authorId !== actor.uid) {
       await createNotification({
@@ -941,34 +1288,26 @@ export async function deletePostComment(
   const commentRef = doc(db, 'posts', postId, 'comments', commentId);
   const postRef = doc(db, 'posts', postId);
   try {
-    try {
-      await runTransaction(db, async (tx) => {
-        const [commentSnap, postSnap] = await Promise.all([
-          tx.get(commentRef),
-          tx.get(postRef),
-        ]);
-        if (!commentSnap.exists()) {
-          return;
-        }
-        tx.delete(commentRef);
-        if (postSnap.exists()) {
-          const currentCount = Number(postSnap.data().commentsCount ?? fallbackCurrentCount ?? 0);
-          if (currentCount > 0) {
-            tx.update(postRef, {
-              commentsCount: currentCount - 1,
-              updatedAt: serverTimestamp(),
-            });
-          }
-        }
-      });
-    } catch (txErr) {
-      const code = (txErr as { code?: string })?.code;
-      if (code === 'permission-denied' || code === 'invalid-argument') {
-        await deleteDoc(commentRef);
-      } else {
-        throw txErr;
+    await runTransaction(db, async (tx) => {
+      const [commentSnap, postSnap] = await Promise.all([
+        tx.get(commentRef),
+        tx.get(postRef),
+      ]);
+      if (!commentSnap.exists()) {
+        return;
       }
-    }
+      tx.delete(commentRef);
+      if (postSnap.exists()) {
+        const currentCount = Number(postSnap.data().commentsCount ?? fallbackCurrentCount ?? 0);
+        if (currentCount > 0) {
+          tx.update(postRef, {
+            commentsCount: currentCount - 1,
+            lastCommentId: commentId,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -1053,30 +1392,46 @@ export async function toggleCommunityMembership(
   isMember: boolean
 ): Promise<boolean> {
   const path = `communities/${community.id}/members/${user.uid}`;
+  const commRef = doc(db, 'communities', community.id);
+  const memberRef = doc(db, 'communities', community.id, 'members', user.uid);
   try {
-    if (isMember) {
-      await deleteDoc(doc(db, 'communities', community.id, 'members', user.uid));
-      await updateDoc(doc(db, 'communities', community.id), {
-        membersCount: Math.max(0, (community.membersCount || 1) - 1),
-        updatedAt: serverTimestamp(),
-      });
-      return false;
-    } else {
-      const payload: Record<string, unknown> = {
-        userId: user.uid,
-        displayName: user.displayName,
-        username: user.username,
-        role: 'member',
-        joinedAt: serverTimestamp(),
-      };
-      if (user.photoURL) payload.photoURL = user.photoURL;
-      await setDoc(doc(db, 'communities', community.id, 'members', user.uid), payload);
-      await updateDoc(doc(db, 'communities', community.id), {
-        membersCount: increment(1),
-        updatedAt: serverTimestamp(),
-      });
-      return true;
-    }
+    return await runTransaction(db, async (tx) => {
+      const [commSnap, memberSnap] = await Promise.all([tx.get(commRef), tx.get(memberRef)]);
+      if (!commSnap.exists()) {
+        throw new Error('Community no longer exists.');
+      }
+      const currentMembers = Number(commSnap.data().membersCount ?? community.membersCount ?? 0);
+
+      if (isMember) {
+        if (!memberSnap.exists()) return false;
+        tx.delete(memberRef);
+        if (currentMembers > 0) {
+          tx.update(commRef, {
+            membersCount: currentMembers - 1,
+            updatedAt: serverTimestamp(),
+          });
+        }
+        return false;
+      } else {
+        if (memberSnap.exists()) return true;
+        const payload: Record<string, unknown> = {
+          userId: user.uid,
+          displayName: user.displayName,
+          username: user.username,
+          role: 'member',
+          joinedAt: serverTimestamp(),
+        };
+        if (user.photoURL && user.photoURL.length <= 200000) {
+          payload.photoURL = user.photoURL;
+        }
+        tx.set(memberRef, payload);
+        tx.update(commRef, {
+          membersCount: currentMembers + 1,
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
   }
@@ -1260,6 +1615,9 @@ export async function startOrOpenConversation(
   if (me.uid === other.uid) {
     throw new Error('Cannot start a direct message conversation with yourself.');
   }
+  if (await isPairBlocked(me.uid, other.uid)) {
+    throw new Error('Messaging is unavailable because one of the accounts has blocked the other.');
+  }
   const convId = getConversationId(me.uid, other.uid);
   const path = `conversations/${convId}`;
   try {
@@ -1322,30 +1680,36 @@ export async function sendDirectMessage(params: {
   text?: string;
   imageUrl?: string;
 }): Promise<void> {
+  const cleanText = params.text?.trim() ? params.text.trim().slice(0, 2000) : '';
+  if (!cleanText && !params.imageUrl) {
+    throw new Error('Message cannot be empty.');
+  }
   const msgId = makeId('msg');
   const path = `conversations/${params.conversation.id}/messages/${msgId}`;
   const otherUid = params.conversation.participantIds.find((id) => id !== params.sender.uid) || '';
+  if (!otherUid || (await isPairBlocked(params.sender.uid, otherUid))) {
+    throw new Error('Messaging is unavailable because one of the accounts has blocked the other.');
+  }
   try {
     const msgPayload: Record<string, unknown> = {
       senderId: params.sender.uid,
       read: false,
       createdAt: serverTimestamp(),
     };
-    if (params.text?.trim()) msgPayload.text = params.text.trim().slice(0, 2000);
+    if (cleanText) msgPayload.text = cleanText;
     if (params.imageUrl) msgPayload.imageUrl = params.imageUrl;
 
-    await setDoc(doc(db, 'conversations', params.conversation.id, 'messages', msgId), msgPayload);
+    const previewText = cleanText ? cleanText.slice(0, 120) : 'Photo';
 
-    const previewText = params.text?.trim()
-      ? params.text.trim().slice(0, 120)
-      : 'Photo';
-
-    await updateDoc(doc(db, 'conversations', params.conversation.id), {
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'conversations', params.conversation.id, 'messages', msgId), msgPayload);
+    batch.update(doc(db, 'conversations', params.conversation.id), {
       lastMessage: previewText,
       lastSenderId: params.sender.uid,
       lastMessageAt: serverTimestamp(),
       unreadBy: otherUid ? [otherUid] : [],
     });
+    await batch.commit();
 
     if (otherUid) {
       try {
@@ -1426,24 +1790,53 @@ export async function createNotification(params: {
 
 export function subscribeNotifications(
   uid: string,
-  onData: (items: NotificationItem[]) => void
+  onData: (items: NotificationItem[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
-  const path = 'notifications';
   const q = query(
     collection(db, 'notifications'),
     where('recipientId', '==', uid),
     orderBy('createdAt', 'desc'),
     limit(40)
   );
-  return onSnapshot(
+  const fallbackQ = query(
+    collection(db, 'notifications'),
+    where('recipientId', '==', uid),
+    limit(60)
+  );
+  let disposed = false;
+  let activeUnsub: () => void = () => {};
+
+  activeUnsub = onSnapshot(
     q,
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as NotificationItem)));
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as NotificationItem))
+              .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+              .slice(0, 40);
+            onData(list);
+          },
+          (fallbackErr) => {
+            if (onError) onError(fallbackErr);
+          }
+        );
+        return;
+      }
+      if (onError) onError(err);
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
 export async function markNotificationRead(notificationId: string): Promise<void> {
@@ -1473,24 +1866,53 @@ export async function markAllNotificationsRead(items: NotificationItem[]): Promi
 // Marketplace
 // ---------------------------------------------------------------------------
 export function subscribeMarketplaceProducts(
-  onData: (items: MarketplaceProduct[]) => void
+  onData: (items: MarketplaceProduct[]) => void,
+  onError?: (err: unknown) => void
 ): () => void {
-  const path = 'marketplace_products';
   const q = query(
     collection(db, 'marketplace_products'),
     where('status', '==', 'active'),
     orderBy('createdAt', 'desc'),
     limit(40)
   );
-  return onSnapshot(
+  const fallbackQ = query(
+    collection(db, 'marketplace_products'),
+    where('status', '==', 'active'),
+    limit(60)
+  );
+  let disposed = false;
+  let activeUnsub: () => void = () => {};
+
+  activeUnsub = onSnapshot(
     q,
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as MarketplaceProduct)));
     },
     (err) => {
-      handleFirestoreError(err, OperationType.LIST, path);
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as MarketplaceProduct))
+              .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+              .slice(0, 40);
+            onData(list);
+          },
+          (fallbackErr) => {
+            if (onError) onError(fallbackErr);
+          }
+        );
+        return;
+      }
+      if (onError) onError(err);
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
 export async function createMarketplaceProduct(params: {
@@ -1690,6 +2112,19 @@ export async function fetchMyVerificationRequests(uid: string): Promise<Verifica
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...d.data() } as VerificationRequest));
   } catch (err) {
+    if (isIndexOrPreconditionError(err)) {
+      try {
+        const fallbackSnap = await getDocs(
+          query(collection(db, 'verification_requests'), where('userId', '==', uid), limit(25))
+        );
+        return fallbackSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as VerificationRequest))
+          .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+          .slice(0, 10);
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, path);
+      }
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -1738,6 +2173,19 @@ export async function fetchMyAppeals(uid: string): Promise<ContentAppeal[]> {
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...d.data() } as ContentAppeal));
   } catch (err) {
+    if (isIndexOrPreconditionError(err)) {
+      try {
+        const fallbackSnap = await getDocs(
+          query(collection(db, 'appeals'), where('userId', '==', uid), limit(30))
+        );
+        return fallbackSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as ContentAppeal))
+          .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+          .slice(0, 15);
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, path);
+      }
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }

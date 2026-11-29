@@ -281,18 +281,26 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
   const [members, setMembers] = useState<CommunityMember[]>([]);
   const [tab, setTab] = useState<'posts' | 'members'>('posts');
   const [count, setCount] = useState(community.membersCount);
+  const [busyJoin, setBusyJoin] = useState(false);
+  const [busyRoleUid, setBusyRoleUid] = useState<string | null>(null);
+  const [actionError, setActionError] = useState('');
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
 
   const loadMembers = async () => {
-    const list = await fetchCommunityMembers(community.id);
-    setMembers(list);
+    try {
+      const list = await fetchCommunityMembers(community.id);
+      setMembers(list);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    }
   };
 
   useEffect(() => {
     setTab('posts');
     setMembers([]);
     setCount(community.membersCount);
+    setActionError('');
     loadMembers();
   }, [community.id]);
 
@@ -301,10 +309,18 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
   const communityPosts = posts.filter((p) => p.communityId === community.id);
 
   const handleJoinLeave = async () => {
-    if (!profile) return;
-    const nowMember = await toggleCommunityMembership(community, profile, isMember);
-    setCount((c) => Math.max(0, c + (nowMember ? 1 : -1)));
-    await loadMembers();
+    if (!profile || busyJoin) return;
+    setBusyJoin(true);
+    setActionError('');
+    try {
+      const nowMember = await toggleCommunityMembership(community, profile, isMember);
+      setCount((c) => Math.max(0, c + (nowMember ? 1 : -1)));
+      await loadMembers();
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    } finally {
+      setBusyJoin(false);
+    }
   };
 
   return (
@@ -349,14 +365,15 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
             {!isOwner && (
               <button
                 type="button"
+                disabled={busyJoin}
                 onClick={handleJoinLeave}
-                className={`px-4 py-2.5 rounded-xl text-xs font-semibold min-h-[44px] ${
+                className={`px-4 py-2.5 rounded-xl text-xs font-semibold disabled:opacity-60 min-h-[44px] ${
                   isMember
                     ? 'border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200'
                     : 'bg-violet-600 text-white hover:bg-violet-700'
                 }`}
               >
-                {isMember ? t('leave') : t('join')}
+                {busyJoin ? t('loading') : isMember ? t('leave') : t('join')}
               </button>
             )}
             <button
@@ -368,6 +385,9 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
             </button>
           </div>
         </div>
+        {actionError && (
+          <p className="px-5 pb-4 text-xs text-rose-600">{actionError}</p>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">
@@ -446,12 +466,22 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
               {isOwner && m.userId !== profile?.uid && (
                 <button
                   type="button"
+                  disabled={busyRoleUid === m.userId}
                   onClick={async () => {
-                    const nextRole = m.role === 'moderator' ? 'member' : 'moderator';
-                    await setCommunityMemberRole(community.id, m.userId, nextRole);
-                    await loadMembers();
+                    if (busyRoleUid) return;
+                    setBusyRoleUid(m.userId);
+                    setActionError('');
+                    try {
+                      const nextRole = m.role === 'moderator' ? 'member' : 'moderator';
+                      await setCommunityMemberRole(community.id, m.userId, nextRole);
+                      await loadMembers();
+                    } catch (err) {
+                      setActionError(err instanceof Error ? err.message : t('errorGeneric'));
+                    } finally {
+                      setBusyRoleUid(null);
+                    }
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-60"
                 >
                   <Shield className="w-3.5 h-3.5 text-violet-600 dark:text-cyan-400" />
                   <span>

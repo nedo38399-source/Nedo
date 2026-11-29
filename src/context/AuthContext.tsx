@@ -347,7 +347,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const isSuperAdmin = useMemo(() => {
-    if (!firebaseUser) return false;
+    if (!firebaseUser || !firebaseUser.emailVerified) return false;
     return (
       systemAuthority?.superAdminUid === firebaseUser.uid ||
       adminRecord?.role === 'super_admin'
@@ -355,23 +355,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [firebaseUser, systemAuthority, adminRecord]);
 
   const adminRole: AdminRole | null = useMemo(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return null;
     if (isSuperAdmin) return 'super_admin';
     return adminRecord?.role || null;
-  }, [isSuperAdmin, adminRecord]);
+  }, [firebaseUser, isSuperAdmin, adminRecord]);
 
   const adminPermissions: AdminPermission[] = useMemo(() => {
+    if (!firebaseUser || !firebaseUser.emailVerified) return [];
     if (isSuperAdmin) return ALL_ADMIN_PERMISSIONS;
     return adminRecord?.permissions || [];
-  }, [isSuperAdmin, adminRecord]);
+  }, [firebaseUser, isSuperAdmin, adminRecord]);
 
   const isAdmin = isSuperAdmin || adminRole !== null;
 
   const hasPermission = useCallback(
     (perm: AdminPermission) => {
+      if (!firebaseUser || !firebaseUser.emailVerified) return false;
       if (isSuperAdmin) return true;
       return adminPermissions.includes(perm);
     },
-    [isSuperAdmin, adminPermissions]
+    [firebaseUser, isSuperAdmin, adminPermissions]
   );
 
   const needsSuperAdminProfileSync = useMemo(() => {

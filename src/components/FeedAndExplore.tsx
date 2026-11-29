@@ -541,6 +541,7 @@ interface GlobalSearchViewProps {
   usersMap?: Record<string, UserPublic>;
   communities: Community[];
   products: MarketplaceProduct[];
+  blockedUserIds?: string[];
   onOpenProfile: (uid: string) => void;
   onOpenPost?: (post: Post) => void;
   onOpenCommunity: (c: Community) => void;
@@ -554,6 +555,7 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   usersMap,
   communities,
   products,
+  blockedUserIds = [],
   onOpenProfile,
   onOpenPost,
   onOpenCommunity,
@@ -564,29 +566,44 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
 
   const q = queryText.trim().toLowerCase().replace(/^#/, '');
 
+  const unblockedUsers = useMemo(
+    () => users.filter((u) => !blockedUserIds.includes(u.uid)),
+    [users, blockedUserIds]
+  );
+
+  const unblockedPosts = useMemo(
+    () => posts.filter((p) => !blockedUserIds.includes(p.authorId)),
+    [posts, blockedUserIds]
+  );
+
+  const unblockedProducts = useMemo(
+    () => products.filter((pr) => !blockedUserIds.includes(pr.sellerId)),
+    [products, blockedUserIds]
+  );
+
   const matchedUsers = useMemo(
     () =>
       !q
-        ? users.slice(0, 6)
-        : users.filter(
+        ? unblockedUsers.slice(0, 6)
+        : unblockedUsers.filter(
             (u) =>
               u.displayName.toLowerCase().includes(q) ||
               u.username.toLowerCase().includes(q) ||
               (u.bio || '').toLowerCase().includes(q)
           ),
-    [q, users]
+    [q, unblockedUsers]
   );
 
   const matchedPosts = useMemo(
     () =>
       !q
-        ? posts.slice(0, 6)
-        : posts.filter(
+        ? unblockedPosts.slice(0, 6)
+        : unblockedPosts.filter(
             (p) =>
               p.content.toLowerCase().includes(q) ||
               (p.hashtags || []).some((h) => h.includes(q))
           ),
-    [q, posts]
+    [q, unblockedPosts]
   );
 
   const matchedComms = useMemo(
@@ -605,13 +622,13 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   const matchedProducts = useMemo(
     () =>
       !q
-        ? products.slice(0, 4)
-        : products.filter(
+        ? unblockedProducts.slice(0, 4)
+        : unblockedProducts.filter(
             (pr) =>
               pr.title.toLowerCase().includes(q) ||
               pr.category.toLowerCase().includes(q)
           ),
-    [q, products]
+    [q, unblockedProducts]
   );
 
   return (

@@ -49,6 +49,8 @@ export const SettingsView: React.FC<{
   const { t, language, setLanguage } = useLanguage();
   const { theme, setTheme } = useTheme();
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [settingsError, setSettingsError] = useState('');
   const [syncingAdmin, setSyncingAdmin] = useState(false);
   const [claimError, setClaimError] = useState('');
 
@@ -79,10 +81,17 @@ export const SettingsView: React.FC<{
   }, [profile?.uid, profile?.isVerified]);
 
   const handleToggleNotif = async (key: keyof typeof notifPrefs) => {
+    const prev = notifPrefs;
     const updated = { ...notifPrefs, [key]: !notifPrefs[key] };
     setNotifPrefs(updated);
+    setSettingsError('');
     if (profile) {
-      await updateUserPrivateSettings(profile.uid, { notificationPrefs: updated }).catch(() => {});
+      try {
+        await updateUserPrivateSettings(profile.uid, { notificationPrefs: updated });
+      } catch (err) {
+        setNotifPrefs(prev);
+        setSettingsError(err instanceof Error ? err.message : t('errorGeneric'));
+      }
     }
   };
 
@@ -93,6 +102,12 @@ export const SettingsView: React.FC<{
       <h1 className="font-display text-xl font-bold text-slate-900 dark:text-white">
         {t('settingsTitle')}
       </h1>
+
+      {settingsError && (
+        <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 px-4 py-2.5 text-xs text-rose-600">
+          {settingsError}
+        </div>
+      )}
 
       {/* Platform Authority / Super Admin Setup */}
       {authorityLoaded && (
@@ -288,7 +303,14 @@ export const SettingsView: React.FC<{
               type="button"
               onClick={async () => {
                 setTheme(mode);
-                if (profile) await updateUserPrivateSettings(profile.uid, { theme: mode }).catch(() => {});
+                setSettingsError('');
+                if (profile) {
+                  try {
+                    await updateUserPrivateSettings(profile.uid, { theme: mode });
+                  } catch (err) {
+                    setSettingsError(err instanceof Error ? err.message : t('errorGeneric'));
+                  }
+                }
               }}
               className={`py-2.5 rounded-xl text-xs font-semibold border transition-colors min-h-[44px] ${
                 theme === mode
@@ -309,7 +331,14 @@ export const SettingsView: React.FC<{
             type="button"
             onClick={async () => {
               setLanguage('en');
-              if (profile) await updateUserPrivateSettings(profile.uid, { language: 'en' }).catch(() => {});
+              setSettingsError('');
+              if (profile) {
+                try {
+                  await updateUserPrivateSettings(profile.uid, { language: 'en' });
+                } catch (err) {
+                  setSettingsError(err instanceof Error ? err.message : t('errorGeneric'));
+                }
+              }
             }}
             className={`py-2.5 rounded-xl text-xs font-semibold border min-h-[44px] ${
               language === 'en'
@@ -323,7 +352,14 @@ export const SettingsView: React.FC<{
             type="button"
             onClick={async () => {
               setLanguage('ar');
-              if (profile) await updateUserPrivateSettings(profile.uid, { language: 'ar' }).catch(() => {});
+              setSettingsError('');
+              if (profile) {
+                try {
+                  await updateUserPrivateSettings(profile.uid, { language: 'ar' });
+                } catch (err) {
+                  setSettingsError(err instanceof Error ? err.message : t('errorGeneric'));
+                }
+              }
             }}
             className={`py-2.5 rounded-xl text-xs font-semibold border min-h-[44px] ${
               language === 'ar'
@@ -450,10 +486,22 @@ export const SettingsView: React.FC<{
             <span className="text-xs text-rose-600">{t('deleteAccountConfirm')}</span>
             <button
               type="button"
-              onClick={deleteAccount}
-              className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold"
+              disabled={deleteBusy}
+              onClick={async () => {
+                if (deleteBusy) return;
+                setDeleteBusy(true);
+                setSettingsError('');
+                try {
+                  await deleteAccount();
+                } catch (err) {
+                  setSettingsError(err instanceof Error ? err.message : t('errorGeneric'));
+                } finally {
+                  setDeleteBusy(false);
+                }
+              }}
+              className="px-3.5 py-2 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-60"
             >
-              {t('confirm')}
+              {deleteBusy ? t('loading') : t('confirm')}
             </button>
             <button
               type="button"
@@ -587,6 +635,8 @@ export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
   const [subject, setSubject] = useState('');
   const [message, setMessage] = useState('');
   const [sent, setSent] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const faqs = [
     {
@@ -635,17 +685,25 @@ export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
       <form
         onSubmit={async (e) => {
           e.preventDefault();
-          if (!profile || !subject.trim()) return;
-          await submitReport({
-            reporterId: profile.uid,
-            targetType: 'user',
-            targetId: profile.uid,
-            reason: `Support: ${subject.trim().slice(0, 60)}`,
-            details: message,
-          });
-          setSent(true);
-          setSubject('');
-          setMessage('');
+          if (!profile || !subject.trim() || submitting) return;
+          setSubmitting(true);
+          setSubmitError('');
+          try {
+            await submitReport({
+              reporterId: profile.uid,
+              targetType: 'user',
+              targetId: profile.uid,
+              reason: `Support: ${subject.trim().slice(0, 60)}`,
+              details: message,
+            });
+            setSent(true);
+            setSubject('');
+            setMessage('');
+          } catch (err) {
+            setSubmitError(err instanceof Error ? err.message : t('errorGeneric'));
+          } finally {
+            setSubmitting(false);
+          }
         }}
         className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-5 space-y-3"
       >
@@ -658,6 +716,7 @@ export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
             <span>{t('reportSubmitted')}</span>
           </p>
         )}
+        {submitError && <p className="text-xs text-rose-600">{submitError}</p>}
         <input
           type="text"
           required
@@ -676,9 +735,10 @@ export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         />
         <button
           type="submit"
-          className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold min-h-[44px]"
+          disabled={submitting}
+          className="px-5 py-2.5 rounded-xl bg-violet-600 text-white text-xs font-semibold disabled:opacity-60 min-h-[44px]"
         >
-          {t('submit')}
+          {submitting ? t('loading') : t('submit')}
         </button>
       </form>
     </div>
@@ -793,11 +853,13 @@ export const ReportContentModal: React.FC<{
   const [details, setDetails] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
+  const [submitError, setSubmitError] = useState('');
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!profile) return;
+    if (!profile || busy) return;
     setBusy(true);
+    setSubmitError('');
     try {
       await submitReport({
         reporterId: profile.uid,
@@ -808,6 +870,8 @@ export const ReportContentModal: React.FC<{
       });
       setDone(true);
       setTimeout(onClose, 1200);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setBusy(false);
     }
@@ -854,6 +918,7 @@ export const ReportContentModal: React.FC<{
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm"
               />
             </div>
+            {submitError && <p className="text-xs text-rose-600">{submitError}</p>}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
