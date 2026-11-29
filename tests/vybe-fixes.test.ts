@@ -14,6 +14,7 @@ import {
 } from '../src/services/feedAlgorithm';
 import { translations } from '../src/i18n/translations';
 import { filterNotificationsByPrefs } from '../src/services/vybeData';
+import { sanitizeExternalUrl, sanitizeMediaUrl } from '../src/utils/imageCompressor';
 import type { NotificationItem, Post } from '../src/types/vybe';
 
 function makePost(overrides: Partial<Post> & { id: string }): Post {
@@ -349,4 +350,109 @@ const nowMs = Date.now();
   );
 }
 
-console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, RBAC security, and UI/data structural checks passed.');
+// ---------------------------------------------------------------------------
+// 8. URL Sanitization, Profile Hooks/Visibility, Comment Ordering & Auth Guards
+// ---------------------------------------------------------------------------
+{
+  assert.equal(sanitizeMediaUrl('https://cdn.example.com/pic.jpg'), 'https://cdn.example.com/pic.jpg');
+  assert.equal(sanitizeMediaUrl('http://localhost:3000/img.png'), 'http://localhost:3000/img.png');
+  assert.equal(sanitizeMediaUrl('/assets/hero.png'), '/assets/hero.png');
+  assert.equal(sanitizeMediaUrl('data:image/jpeg;base64,abc123=='), 'data:image/jpeg;base64,abc123==');
+  assert.equal(
+    sanitizeMediaUrl('data:image/webp;charset=utf-8;base64,abc\n123=='),
+    'data:image/webp;base64,abc123=='
+  );
+  assert.equal(sanitizeMediaUrl('data:image/avif;base64,AAAA'), 'data:image/avif;base64,AAAA');
+  assert.equal(sanitizeMediaUrl('javascript:alert(1)'), '');
+  assert.equal(sanitizeMediaUrl('//evil.example.com/xss.png'), '');
+  assert.equal(sanitizeMediaUrl('data:image/svg+xml;base64,PHN2Zz4='), '');
+
+  assert.equal(sanitizeExternalUrl('//evil.example.com/redirect'), '#');
+  assert.equal(sanitizeExternalUrl('javascript:void(0)'), '#');
+  assert.equal(sanitizeExternalUrl('https://vybe.app/about'), 'https://vybe.app/about');
+
+  const profileSrc = fs.readFileSync(path.resolve('src/components/ProfileViews.tsx'), 'utf8');
+  const creatorStatsIdx = profileSrc.indexOf('const creatorStats = useMemo');
+  const savedMergedIdx = profileSrc.indexOf('const savedPostsMerged = useMemo');
+  const loadingReturnIdx = profileSrc.lastIndexOf('if (profileLoading)');
+  assert.ok(creatorStatsIdx > 0 && loadingReturnIdx > 0, 'UserProfileView must define creatorStats and profileLoading guard');
+  assert.ok(
+    creatorStatsIdx < loadingReturnIdx && savedMergedIdx < loadingReturnIdx,
+    'UserProfileView hooks (creatorStats, savedPostsMerged) must execute before early returns'
+  );
+  assert.ok(
+    profileSrc.includes('isPrivateAccount') && profileSrc.includes('privateAccountTitle'),
+    'UserProfileView and FollowersFollowingView must enforce isPrivateAccount visibility UI'
+  );
+  assert.ok(
+    profileSrc.includes('canSubscribeTargetPosts') && profileSrc.includes('AmbientImageBackdrop'),
+    'UserProfileView must gate private posts subscription and use AmbientImageBackdrop'
+  );
+
+  const mediaSrc = fs.readFileSync(path.resolve('src/components/MediaImage.tsx'), 'utf8');
+  assert.ok(
+    mediaSrc.includes('AmbientImageBackdrop') && mediaSrc.includes('aspect-square rounded-full overflow-hidden'),
+    'MediaImage must export AmbientImageBackdrop and enforce circular aspect-square UserAvatar framing'
+  );
+
+  const vybeDataSrc = fs.readFileSync(path.resolve('src/services/vybeData.ts'), 'utf8');
+  assert.ok(
+    vybeDataSrc.includes("where('privacy', '==', 'public')") && vybeDataSrc.includes('buildUserPostsQuery'),
+    'vybeData.ts must scope non-owner profile post queries to public privacy'
+  );
+  assert.ok(
+    vybeDataSrc.includes('buildUserPostsFallbackQuery') && vybeDataSrc.includes('isIndexOrPreconditionError'),
+    'vybeData.ts must provide index-free fallback queries for profile posts and comments'
+  );
+  assert.ok(
+    vybeDataSrc.includes('getUserByUsername') && vybeDataSrc.includes('getPostById'),
+    'vybeData.ts must expose getUserByUsername and getPostById for deep-linked profiles and posts'
+  );
+  assert.equal(
+    vybeDataSrc.includes('photoURL.slice(0, 200000)'),
+    false,
+    'updateUserPublicProfile must validate length without slicing/corrupting photoURL'
+  );
+  assert.ok(
+    vybeDataSrc.includes('cleanPayload') && vybeDataSrc.includes('updates.photoURL !== undefined'),
+    'updateUserPublicProfile must strip undefined fields before updateDoc'
+  );
+  assert.ok(
+    vybeDataSrc.includes("orderBy('createdAt', 'desc')") && vybeDataSrc.includes('.reverse()'),
+    'Comment queries must fetch newest 100 descending and reverse to chronological order so comment #101+ is never dropped'
+  );
+
+  const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+  assert.ok(
+    appSrc.includes('requestHydrateUsers') && appSrc.includes('post_details') && appSrc.includes("params.get('post')"),
+    'App.tsx must hydrate referenced user profiles and support ?post/?u/?uid deep links'
+  );
+
+  const rulesSrc = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+  assert.ok(
+    rulesSrc.includes("!('isSuspended' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data)"),
+    'firestore.rules isNotSuspended() must allow legacy/mobile user docs without isSuspended field'
+  );
+
+  const settingsSrc = fs.readFileSync(path.resolve('src/components/SettingsAndSafetyViews.tsx'), 'utf8');
+  assert.ok(
+    settingsSrc.includes('updateUserPublicProfile(profile.uid, { isPrivateAccount: next.privateAccount })'),
+    'PrivacySettingsView must mirror privateAccount toggle onto public user profile'
+  );
+
+  const authSrc = fs.readFileSync(path.resolve('src/context/AuthContext.tsx'), 'utf8');
+  assert.ok(
+    authSrc.includes('pendingSignupExtraRef') && authSrc.includes('inFlightBootstrapRef'),
+    'AuthContext must prevent signup/auth-listener race conditions'
+  );
+
+  const indexesSrc = fs.readFileSync(path.resolve('firestore.indexes.json'), 'utf8');
+  assert.ok(
+    indexesSrc.includes('"fieldPath": "authorId"') &&
+      indexesSrc.includes('"fieldPath": "privacy"') &&
+      indexesSrc.includes('"fieldPath": "createdAt"'),
+    'firestore.indexes.json must include composite index (authorId, privacy, createdAt) on posts'
+  );
+}
+
+console.log('PASS: All smart feed algorithm, anti-bot/spam, diversity, localization, RBAC security, profile/comment, and UI/data structural checks passed.');

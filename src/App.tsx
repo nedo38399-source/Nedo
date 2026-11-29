@@ -1,5 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
+  ArrowRight,
   Bell,
   Compass,
   Film,
@@ -34,6 +36,7 @@ import { CreatePostModal } from './components/CreatePostModal';
 import { CommunitiesView, CommunityDetailsView } from './components/CommunitiesViews';
 import { MessagesView } from './components/MessagesView';
 import { NotificationsView } from './components/NotificationsView';
+import { PostCard } from './components/PostCard';
 import {
   EditProfileView,
   FollowersFollowingView,
@@ -50,13 +53,16 @@ import {
 import { AdminDashboard } from './components/AdminDashboard';
 import {
   fetchMyAppeals,
+  fetchUsersByIds,
   filterNotificationsByPrefs,
   getFollowingIds,
+  getPostById,
+  getUserByUsername,
   getUserPublic,
   listActiveAds,
-  listActiveUsers,
   startOrOpenConversation,
   submitContentAppeal,
+  subscribeActiveUsers,
   subscribeCommunities,
   subscribeMarketplaceProducts,
   subscribeNotifications,
@@ -86,7 +92,7 @@ const VybeShell: React.FC = () => {
     refreshVerification,
     logout,
   } = useAuth();
-  const { t, language, setLanguage } = useLanguage();
+  const { t, language, setLanguage, isRTL } = useLanguage();
   const { resolvedTheme, setTheme } = useTheme();
 
   const [splashDone, setSplashDone] = useState(false);
@@ -99,6 +105,7 @@ const VybeShell: React.FC = () => {
   // Shared live datasets
   const [posts, setPosts] = useState<Post[]>([]);
   const [users, setUsers] = useState<UserPublic[]>([]);
+  const [hydratedUsersMap, setHydratedUsersMap] = useState<Record<string, UserPublic>>({});
   const [communities, setCommunities] = useState<Community[]>([]);
   const [products, setProducts] = useState<MarketplaceProduct[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
@@ -107,6 +114,9 @@ const VybeShell: React.FC = () => {
 
   // View parameters & modals
   const [selectedProfileUid, setSelectedProfileUid] = useState<string>('');
+  const [selectedPost, setSelectedPost] = useState<Post | null>(null);
+  const [postLoading, setPostLoading] = useState(false);
+  const [postNotFoundError, setPostNotFoundError] = useState(false);
   const [followListTab, setFollowListTab] = useState<'followers' | 'following'>('followers');
   const [selectedCommunity, setSelectedCommunity] = useState<Community | null>(null);
   const [selectedProduct, setSelectedProduct] = useState<MarketplaceProduct | null>(null);
@@ -121,6 +131,10 @@ const VybeShell: React.FC = () => {
   } | null>(null);
   const [verificationMsg, setVerificationMsg] = useState('');
   const pendingFollowUidsRef = useRef<Set<string>>(new Set());
+  const hydratingUidsRef = useRef<Set<string>>(new Set());
+  const attemptedHydrateRef = useRef<Set<string>>(new Set());
+  const previousRouteRef = useRef<ScreenRoute>('feed');
+  const deepLinkHandledRef = useRef(false);
 
   const [myAppeals, setMyAppeals] = useState<ContentAppeal[]>([]);
   const [appealReason, setAppealReason] = useState('');
@@ -136,11 +150,11 @@ const VybeShell: React.FC = () => {
   useEffect(() => {
     if (!firebaseUser || !profile) return;
     const unsubPosts = subscribePublicPosts(setPosts);
+    const unsubUsers = subscribeActiveUsers(setUsers, 100);
     const unsubComms = subscribeCommunities(setCommunities);
     const unsubProducts = subscribeMarketplaceProducts(setProducts);
     const unsubNotifs = subscribeNotifications(profile.uid, setNotifications);
 
-    listActiveUsers().then(setUsers).catch(() => {});
     listActiveAds().then(setAds).catch(() => {});
     getFollowingIds(profile.uid).then(setFollowingIds).catch(() => {});
     if (profile.isSuspended) {
@@ -149,11 +163,133 @@ const VybeShell: React.FC = () => {
 
     return () => {
       unsubPosts();
+      unsubUsers();
       unsubComms();
       unsubProducts();
       unsubNotifs();
     };
   }, [firebaseUser?.uid, profile?.uid, profile?.isSuspended]);
+
+  const usersMap = useMemo(() => {
+    const map: Record<string, UserPublic> = { ...hydratedUsersMap };
+    users.forEach((u) => {
+      map[u.uid] = u;
+    });
+    if (profile) {
+      map[profile.uid] = profile;
+    }
+    return map;
+  }, [hydratedUsersMap, users, profile]);
+
+  const usersMapRef = useRef(usersMap);
+  usersMapRef.current = usersMap;
+
+  const requestHydrateUsers = useCallback(
+    (uids: string[]) => {
+      if (!firebaseUser) return;
+      const missing = Array.from(
+        new Set(
+          uids.filter(
+            (id) =>
+              typeof id === 'string' &&
+              id.trim().length > 0 &&
+              !usersMapRef.current[id] &&
+              !hydratingUidsRef.current.has(id) &&
+              !attemptedHydrateRef.current.has(id)
+          )
+        )
+      );
+      if (missing.length === 0) return;
+
+      missing.forEach((id) => {
+        hydratingUidsRef.current.add(id);
+        attemptedHydrateRef.current.add(id);
+      });
+
+      fetchUsersByIds(missing)
+        .then((fetched) => {
+          if (fetched.length > 0) {
+            setHydratedUsersMap((prev) => {
+              const next = { ...prev };
+              fetched.forEach((u) => {
+                next[u.uid] = u;
+              });
+              return next;
+            });
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          missing.forEach((id) => hydratingUidsRef.current.delete(id));
+        });
+    },
+    [firebaseUser?.uid]
+  );
+
+  useEffect(() => {
+    if (!firebaseUser || !profile) return;
+    const referencedUids: string[] = [];
+    posts.forEach((p) => referencedUids.push(p.authorId));
+    notifications.forEach((n) => referencedUids.push(n.actorId));
+    products.forEach((pr) => referencedUids.push(pr.sellerId));
+    followingIds.forEach((id) => referencedUids.push(id));
+    if (selectedProfileUid) referencedUids.push(selectedProfileUid);
+    if (selectedPost) referencedUids.push(selectedPost.authorId);
+    requestHydrateUsers(referencedUids);
+  }, [
+    firebaseUser,
+    profile,
+    posts,
+    notifications,
+    products,
+    followingIds,
+    selectedProfileUid,
+    selectedPost,
+    requestHydrateUsers,
+  ]);
+
+  useEffect(() => {
+    if (!firebaseUser || !profile || deepLinkHandledRef.current) return;
+    const params = new URLSearchParams(window.location.search);
+    const postParam = params.get('post')?.trim();
+    const uidParam = params.get('uid')?.trim();
+    const usernameParam = params.get('u')?.trim();
+    if (!postParam && !uidParam && !usernameParam) return;
+
+    deepLinkHandledRef.current = true;
+    if (postParam) {
+      previousRouteRef.current = 'feed';
+      setSelectedPost(null);
+      setPostNotFoundError(false);
+      setPostLoading(true);
+      setRoute('post_details');
+      getPostById(postParam)
+        .then((found) => {
+          if (found) {
+            setSelectedPost(found);
+            requestHydrateUsers([found.authorId]);
+          } else {
+            setPostNotFoundError(true);
+          }
+        })
+        .catch(() => {
+          setPostNotFoundError(true);
+        })
+        .finally(() => {
+          setPostLoading(false);
+        });
+    } else if (uidParam) {
+      setSelectedProfileUid(uidParam);
+      setRoute('profile');
+    } else if (usernameParam) {
+      getUserByUsername(usernameParam)
+        .then((found) => {
+          setSelectedProfileUid(found ? found.uid : `not_found_${usernameParam}`);
+          setRoute('profile');
+        })
+        .catch(() => {});
+    }
+  }, [firebaseUser, profile, requestHydrateUsers]);
 
   if (!splashDone || !isAuthReady) {
     return <SplashScreen />;
@@ -349,11 +485,27 @@ const VybeShell: React.FC = () => {
     setRoute('profile');
   };
 
+  const openPost = (post: Post) => {
+    if (route !== 'post_details') {
+      previousRouteRef.current = route;
+    }
+    setSelectedPost(post);
+    setPostNotFoundError(false);
+    setPostLoading(false);
+    requestHydrateUsers([post.authorId]);
+    setRoute('post_details');
+  };
+
   const openMessageWithUser = async (target: UserPublic) => {
     const convId = await startOrOpenConversation(profile, target);
     setActiveConversationId(convId);
     setRoute('messages');
   };
+
+  const liveSelectedPost = selectedPost
+    ? posts.find((p) => p.id === selectedPost.id) || selectedPost
+    : null;
+  const BackIcon = isRTL ? ArrowRight : ArrowLeft;
 
   const navItems: Array<{ id: ScreenRoute; label: string; icon: React.FC<{ className?: string }>; badge?: number }> = [
     { id: 'feed', label: t('navHome'), icon: Home },
@@ -556,11 +708,13 @@ const VybeShell: React.FC = () => {
             <HomeFeedView
               posts={posts}
               users={users}
+              usersMap={usersMap}
               ads={ads}
               followingIds={followingIds}
               savedPostIds={savedPostIds}
               blockedUserIds={blockedUserIds}
               isAdmin={isAdmin}
+              onNeedUsers={requestHydrateUsers}
               onToggleFollow={handleToggleFollow}
               onToggleSave={handleToggleSave}
               onOpenProfile={openProfile}
@@ -585,11 +739,13 @@ const VybeShell: React.FC = () => {
             <ExploreView
               posts={posts}
               users={users}
+              usersMap={usersMap}
               communities={communities}
               followingIds={followingIds}
               blockedUserIds={blockedUserIds}
               onToggleFollow={handleToggleFollow}
               onOpenProfile={openProfile}
+              onOpenPost={openPost}
               onOpenCommunity={(c) => {
                 setSelectedCommunity(c);
                 setRoute('community_details');
@@ -604,7 +760,9 @@ const VybeShell: React.FC = () => {
           {route === 'short_videos' && (
             <ShortVideosView
               posts={posts}
+              usersMap={usersMap}
               isAdmin={isAdmin}
+              onNeedUsers={requestHydrateUsers}
               onOpenProfile={openProfile}
               onOpenCreateVideo={() => {
                 setEditingPost(null);
@@ -627,8 +785,11 @@ const VybeShell: React.FC = () => {
             <CommunityDetailsView
               community={selectedCommunity}
               posts={posts}
+              usersMap={usersMap}
               followingIds={followingIds}
               savedPostIds={savedPostIds}
+              isAdmin={isAdmin}
+              onNeedUsers={requestHydrateUsers}
               onBack={() => setRoute('communities')}
               onOpenCreateCommunityPost={(cid) => {
                 setEditingPost(null);
@@ -653,6 +814,7 @@ const VybeShell: React.FC = () => {
           {route === 'messages' && (
             <MessagesView
               users={users}
+              usersMap={usersMap}
               initialConversationId={activeConversationId}
               blockedUserIds={blockedUserIds}
               onBlockUser={handleToggleBlock}
@@ -663,6 +825,7 @@ const VybeShell: React.FC = () => {
           {route === 'notifications' && (
             <NotificationsView
               notifications={notifications}
+              usersMap={usersMap}
               onOpenProfile={openProfile}
             />
           )}
@@ -671,10 +834,12 @@ const VybeShell: React.FC = () => {
             <UserProfileView
               targetUid={selectedProfileUid || profile.uid}
               allPosts={posts}
+              usersMap={usersMap}
               followingIds={followingIds}
               savedPostIds={savedPostIds}
               blockedUserIds={blockedUserIds}
               isAdmin={isAdmin}
+              onNeedUsers={requestHydrateUsers}
               onToggleFollow={handleToggleFollow}
               onToggleSave={handleToggleSave}
               onEditProfile={() => setRoute('edit_profile')}
@@ -709,6 +874,7 @@ const VybeShell: React.FC = () => {
               initialTab={followListTab}
               users={users}
               myFollowingIds={followingIds}
+              isAdmin={isAdmin}
               onToggleFollow={handleToggleFollow}
               onOpenProfile={openProfile}
               onBack={() => setRoute('profile')}
@@ -728,9 +894,13 @@ const VybeShell: React.FC = () => {
           {route === 'product_details' && selectedProduct && (
             <ProductDetailsView
               product={selectedProduct}
+              usersMap={usersMap}
               onBack={() => setRoute('marketplace')}
               onContactSeller={async (sellerId) => {
-                const seller = users.find((u) => u.uid === sellerId);
+                const seller =
+                  usersMap[sellerId] ||
+                  users.find((u) => u.uid === sellerId) ||
+                  (await getUserPublic(sellerId).catch(() => null));
                 if (seller) {
                   await openMessageWithUser(seller);
                 } else {
@@ -747,9 +917,11 @@ const VybeShell: React.FC = () => {
               initialQuery={searchInitialQuery}
               posts={posts}
               users={users}
+              usersMap={usersMap}
               communities={communities}
               products={products}
               onOpenProfile={openProfile}
+              onOpenPost={openPost}
               onOpenCommunity={(c) => {
                 setSelectedCommunity(c);
                 setRoute('community_details');
@@ -759,6 +931,51 @@ const VybeShell: React.FC = () => {
                 setRoute('product_details');
               }}
             />
+          )}
+
+          {route === 'post_details' && (
+            <div className="space-y-4">
+              <button
+                type="button"
+                onClick={() => setRoute(previousRouteRef.current || 'feed')}
+                className="inline-flex items-center gap-1.5 text-sm font-medium text-slate-600 dark:text-slate-300 hover:text-violet-600"
+              >
+                <BackIcon className="w-4 h-4" />
+                <span>{t('back')}</span>
+              </button>
+
+              {postLoading ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+                  <p className="text-sm text-slate-500">{t('loading')}</p>
+                </div>
+              ) : postNotFoundError || !liveSelectedPost ? (
+                <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+                  <p className="text-sm text-slate-500">{t('postNotFound')}</p>
+                </div>
+              ) : (
+                <PostCard
+                  post={liveSelectedPost}
+                  usersMap={usersMap}
+                  isFollowingAuthor={followingIds.includes(liveSelectedPost.authorId)}
+                  isSaved={savedPostIds.includes(liveSelectedPost.id)}
+                  isAdmin={isAdmin}
+                  defaultCommentsOpen
+                  onNeedUsers={requestHydrateUsers}
+                  onToggleFollowAuthor={handleToggleFollow}
+                  onToggleSave={handleToggleSave}
+                  onOpenProfile={openProfile}
+                  onSelectHashtag={(tag) => {
+                    setSearchInitialQuery(`#${tag}`);
+                    setRoute('search');
+                  }}
+                  onEditPost={(p) => {
+                    setEditingPost(p);
+                    setCreatePostOpen(true);
+                  }}
+                  onReportPost={(id) => setReportTarget({ type: 'post', id })}
+                />
+              )}
+            </div>
           )}
 
           {route === 'settings' && <SettingsView onNavigate={setRoute} />}
@@ -772,6 +989,7 @@ const VybeShell: React.FC = () => {
             <BlockedUsersView
               blockedUserIds={blockedUserIds}
               users={users}
+              usersMap={usersMap}
               onUnblock={handleToggleBlock}
               onBack={() => setRoute('settings')}
             />
@@ -914,10 +1132,10 @@ const VybeShell: React.FC = () => {
           type="button"
           onClick={() => openProfile(profile.uid)}
           aria-label={t('navProfile')}
-          className="w-11 h-11 rounded-full border-2 border-white dark:border-slate-800 shadow-lg overflow-hidden bg-violet-600 text-white flex items-center justify-center"
+          className="w-11 h-11 rounded-full border-2 border-white dark:border-slate-800 shadow-lg overflow-hidden bg-violet-600 text-white flex items-center justify-center p-0"
         >
           {profile.photoURL ? (
-            <UserAvatar src={profile.photoURL} name={profile.displayName} sizeClass="w-11 h-11" />
+            <UserAvatar src={profile.photoURL} name={profile.displayName} sizeClass="w-10 h-10" />
           ) : (
             <UserIcon className="w-5 h-5" />
           )}

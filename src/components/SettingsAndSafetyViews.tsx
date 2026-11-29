@@ -19,9 +19,11 @@ import { useLanguage } from '../context/LanguageContext';
 import { useTheme } from '../context/ThemeContext';
 import {
   fetchMyVerificationRequests,
+  fetchUsersByIds,
   submitReport,
   submitVerificationRequest,
   updateUserPrivateSettings,
+  updateUserPublicProfile,
 } from '../services/vybeData';
 import type { ScreenRoute, UserPublic, VerificationRequest } from '../types/vybe';
 import { UserAvatar } from './MediaImage';
@@ -473,7 +475,7 @@ export const PrivacySettingsView: React.FC<{ onBack: () => void }> = ({ onBack }
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const [prefs, setPrefs] = useState(
     privateData?.privacySettings || {
-      privateAccount: false,
+      privateAccount: Boolean(profile?.isPrivateAccount),
       allowMessagesFrom: 'everyone' as 'everyone' | 'followers' | 'none',
       showActivityStatus: true,
       showReadReceipts: true,
@@ -481,11 +483,33 @@ export const PrivacySettingsView: React.FC<{ onBack: () => void }> = ({ onBack }
       safeContentFilter: true,
     }
   );
+  const [saveError, setSaveError] = useState('');
+
+  useEffect(() => {
+    if (privateData?.privacySettings) {
+      setPrefs({
+        ...privateData.privacySettings,
+        privateAccount:
+          typeof profile?.isPrivateAccount === 'boolean'
+            ? profile.isPrivateAccount
+            : privateData.privacySettings.privateAccount,
+      });
+    }
+  }, [privateData?.privacySettings, profile?.isPrivateAccount]);
 
   const savePrefs = async (next: typeof prefs) => {
+    const prev = prefs;
     setPrefs(next);
-    if (profile) {
-      await updateUserPrivateSettings(profile.uid, { privacySettings: next }).catch(() => {});
+    setSaveError('');
+    if (!profile) return;
+    try {
+      await Promise.all([
+        updateUserPrivateSettings(profile.uid, { privacySettings: next }),
+        updateUserPublicProfile(profile.uid, { isPrivateAccount: next.privateAccount }),
+      ]);
+    } catch (err) {
+      setPrefs(prev);
+      setSaveError(err instanceof Error ? err.message : t('errorGeneric'));
     }
   };
 
@@ -550,6 +574,7 @@ export const PrivacySettingsView: React.FC<{ onBack: () => void }> = ({ onBack }
             <option value="none">No One</option>
           </select>
         </div>
+        {saveError && <p className="text-xs text-rose-600">{saveError}</p>}
       </div>
     </div>
   );
@@ -663,12 +688,53 @@ export const HelpSupportView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
 export const BlockedUsersView: React.FC<{
   blockedUserIds: string[];
   users: UserPublic[];
+  usersMap?: Record<string, UserPublic>;
   onUnblock: (uid: string) => void;
   onBack: () => void;
-}> = ({ blockedUserIds, users, onUnblock, onBack }) => {
+}> = ({ blockedUserIds, users, usersMap, onUnblock, onBack }) => {
   const { t, isRTL } = useLanguage();
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
-  const blocked = users.filter((u) => blockedUserIds.includes(u.uid));
+  const [fetchedUsers, setFetchedUsers] = useState<Record<string, UserPublic>>({});
+  const [loading, setLoading] = useState(false);
+
+  useEffect(() => {
+    const missing = blockedUserIds.filter(
+      (uid) => !usersMap?.[uid] && !users.some((u) => u.uid === uid) && !fetchedUsers[uid]
+    );
+    if (missing.length === 0) return;
+    let active = true;
+    setLoading(true);
+    fetchUsersByIds(missing)
+      .then((list) => {
+        if (!active) return;
+        setFetchedUsers((prev) => {
+          const next = { ...prev };
+          list.forEach((u) => {
+            next[u.uid] = u;
+          });
+          return next;
+        });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [blockedUserIds, users, usersMap]);
+
+  const blocked = blockedUserIds.map((uid) => {
+    const found = usersMap?.[uid] || fetchedUsers[uid] || users.find((u) => u.uid === uid);
+    return (
+      found || {
+        uid,
+        displayName: 'VYBE User',
+        username: uid.slice(0, 12),
+        photoURL: '',
+      }
+    );
+  });
 
   return (
     <div className="space-y-5 max-w-2xl">
@@ -685,7 +751,9 @@ export const BlockedUsersView: React.FC<{
       </h1>
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
-        {blocked.length === 0 ? (
+        {loading && blocked.length === 0 ? (
+          <p className="p-8 text-center text-sm text-slate-500">{t('loading')}</p>
+        ) : blocked.length === 0 ? (
           <p className="p-8 text-center text-sm text-slate-500">{t('noBlockedUsers')}</p>
         ) : (
           blocked.map((u) => (

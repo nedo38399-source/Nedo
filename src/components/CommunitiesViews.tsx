@@ -8,9 +8,9 @@ import {
   setCommunityMemberRole,
   toggleCommunityMembership,
 } from '../services/vybeData';
-import type { Community, CommunityMember, Post } from '../types/vybe';
+import type { Community, CommunityMember, Post, UserPublic } from '../types/vybe';
 import { compressImageFile } from '../utils/imageCompressor';
-import { MediaImage, UserAvatar } from './MediaImage';
+import { AmbientImageBackdrop, MediaImage, UserAvatar } from './MediaImage';
 import { PostCard } from './PostCard';
 
 interface CommunitiesViewProps {
@@ -32,6 +32,7 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
   const [isPrivate, setIsPrivate] = useState(false);
   const [coverUrl, setCoverUrl] = useState('');
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const filtered = communities.filter(
     (c) =>
@@ -43,6 +44,7 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
     e.preventDefault();
     if (!profile || !name.trim()) return;
     setBusy(true);
+    setFormError('');
     try {
       await createCommunity({
         creator: profile,
@@ -56,6 +58,8 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
       setName('');
       setDescription('');
       setCoverUrl('');
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setBusy(false);
     }
@@ -98,8 +102,17 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
               onClick={() => onSelectCommunity(c)}
               className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden text-start hover:border-violet-400 transition-colors"
             >
-              <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-900">
-                <MediaImage src={c.coverUrl} alt={c.name} fallbackText={c.name} />
+              <div className="relative aspect-[16/9] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+                <AmbientImageBackdrop
+                  src={c.coverUrl}
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
+                />
+                <MediaImage
+                  src={c.coverUrl}
+                  alt={c.name}
+                  fallbackText={c.name}
+                  className="relative z-[1] w-full h-full object-contain"
+                />
               </div>
               <div className="p-4">
                 <p className="text-xs font-medium text-violet-600 dark:text-cyan-400">
@@ -191,9 +204,14 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
                   accept="image/*"
                   onChange={async (e) => {
                     const f = e.target.files?.[0];
-                    if (f) {
+                    e.target.value = '';
+                    if (!f) return;
+                    setFormError('');
+                    try {
                       const img = await compressImageFile(f, 1080, 120000);
                       setCoverUrl(img);
+                    } catch (err) {
+                      setFormError(err instanceof Error ? err.message : t('errorGeneric'));
                     }
                   }}
                   className="text-xs text-slate-600 dark:text-slate-300"
@@ -207,6 +225,7 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
                 />
                 <span>{t('privateCommunity')}</span>
               </label>
+              {formError && <p className="text-xs text-rose-600">{formError}</p>}
               <button
                 type="submit"
                 disabled={busy}
@@ -225,8 +244,11 @@ export const CommunitiesView: React.FC<CommunitiesViewProps> = ({
 interface CommunityDetailsProps {
   community: Community;
   posts: Post[];
+  usersMap?: Record<string, UserPublic>;
   followingIds: string[];
   savedPostIds: string[];
+  isAdmin?: boolean;
+  onNeedUsers?: (uids: string[]) => void;
   onBack: () => void;
   onOpenCreateCommunityPost: (communityId: string) => void;
   onToggleFollow: (uid: string) => void;
@@ -240,8 +262,11 @@ interface CommunityDetailsProps {
 export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
   community,
   posts,
+  usersMap,
   followingIds,
   savedPostIds,
+  isAdmin = false,
+  onNeedUsers,
   onBack,
   onOpenCreateCommunityPost,
   onToggleFollow,
@@ -265,6 +290,9 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
   };
 
   useEffect(() => {
+    setTab('posts');
+    setMembers([]);
+    setCount(community.membersCount);
     loadMembers();
   }, [community.id]);
 
@@ -291,8 +319,17 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
       </button>
 
       <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden">
-        <div className="aspect-[16/7] bg-slate-100 dark:bg-slate-900">
-          <MediaImage src={community.coverUrl} alt={community.name} fallbackText={community.name} />
+        <div className="relative aspect-[16/7] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+          <AmbientImageBackdrop
+            src={community.coverUrl}
+            className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-50"
+          />
+          <MediaImage
+            src={community.coverUrl}
+            alt={community.name}
+            fallbackText={community.name}
+            className="relative z-[1] w-full h-full object-contain"
+          />
         </div>
         <div className="p-5 flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1 max-w-xl">
@@ -369,8 +406,11 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
               <PostCard
                 key={p.id}
                 post={p}
+                usersMap={usersMap}
                 isFollowingAuthor={followingIds.includes(p.authorId)}
                 isSaved={savedPostIds.includes(p.id)}
+                isAdmin={isAdmin}
+                onNeedUsers={onNeedUsers}
                 onToggleFollowAuthor={onToggleFollow}
                 onToggleSave={onToggleSave}
                 onOpenProfile={onOpenProfile}
@@ -383,17 +423,21 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
         )
       ) : (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
-          {members.map((m) => (
+          {members.map((m) => {
+            const liveMember = usersMap?.[m.userId];
+            const memberName = liveMember?.displayName || m.displayName || m.userId;
+            const memberPhoto = liveMember ? liveMember.photoURL : m.photoURL;
+            return (
             <div key={m.userId} className="p-4 flex items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={() => onOpenProfile(m.userId)}
                 className="flex items-center gap-3 text-start"
               >
-                <UserAvatar src={m.photoURL} name={m.displayName || 'Member'} />
+                <UserAvatar src={memberPhoto} name={memberName || 'Member'} />
                 <div>
                   <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                    {m.displayName || m.userId}
+                    {memberName}
                   </p>
                   <p className="text-xs text-slate-500 capitalize">{m.role}</p>
                 </div>
@@ -416,7 +460,8 @@ export const CommunityDetailsView: React.FC<CommunityDetailsProps> = ({
                 </button>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
       )}
     </div>

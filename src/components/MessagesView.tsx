@@ -3,6 +3,7 @@ import { Ban, Check, CheckCheck, Flag, Image as ImageIcon, Send } from 'lucide-r
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
+  fetchUsersByIds,
   markConversationRead,
   sendDirectMessage,
   startOrOpenConversation,
@@ -11,10 +12,11 @@ import {
 } from '../services/vybeData';
 import type { Conversation, DirectMessage, UserPublic } from '../types/vybe';
 import { compressImageFile, formatRelativeTime } from '../utils/imageCompressor';
-import { MediaImage, UserAvatar } from './MediaImage';
+import { ImageLightboxModal, MediaImage, UserAvatar } from './MediaImage';
 
 interface MessagesViewProps {
   users: UserPublic[];
+  usersMap?: Record<string, UserPublic>;
   initialConversationId?: string | null;
   blockedUserIds: string[];
   onBlockUser: (uid: string) => void;
@@ -23,6 +25,7 @@ interface MessagesViewProps {
 
 export const MessagesView: React.FC<MessagesViewProps> = ({
   users,
+  usersMap,
   initialConversationId,
   blockedUserIds,
   onBlockUser,
@@ -35,6 +38,9 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const [messages, setMessages] = useState<DirectMessage[]>([]);
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
+  const [msgError, setMsgError] = useState('');
+  const [fetchedPeers, setFetchedPeers] = useState<Record<string, UserPublic>>({});
+  const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialConversationId) setActiveId(initialConversationId);
@@ -63,15 +69,46 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     });
   }, [activeConv?.id, profile?.uid]);
 
+  useEffect(() => {
+    if (!profile || conversations.length === 0) return;
+    const missingIds = conversations
+      .map((c) => c.participantIds.find((id) => id !== profile.uid) || '')
+      .filter(
+        (uid) =>
+          uid &&
+          !usersMap?.[uid] &&
+          !users.some((u) => u.uid === uid) &&
+          !fetchedPeers[uid]
+      );
+    if (missingIds.length === 0) return;
+    let active = true;
+    fetchUsersByIds(missingIds)
+      .then((list) => {
+        if (!active || list.length === 0) return;
+        setFetchedPeers((prev) => {
+          const next = { ...prev };
+          list.forEach((u) => {
+            next[u.uid] = u;
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [conversations, profile?.uid, users, usersMap]);
+
   const getOtherInfo = (conv: Conversation) => {
     const otherUid = conv.participantIds.find((id) => id !== profile?.uid) || '';
     const sum = conv.participantSummary?.[otherUid];
-    const fromUsers = users.find((u) => u.uid === otherUid);
+    const fromUsers =
+      usersMap?.[otherUid] || fetchedPeers[otherUid] || users.find((u) => u.uid === otherUid);
     return {
       uid: otherUid,
-      displayName: sum?.displayName || fromUsers?.displayName || 'User',
-      username: sum?.username || fromUsers?.username || 'vybe_user',
-      photoURL: sum?.photoURL || fromUsers?.photoURL,
+      displayName: fromUsers?.displayName || sum?.displayName || 'User',
+      username: fromUsers?.username || sum?.username || 'vybe_user',
+      photoURL: fromUsers ? fromUsers.photoURL : sum?.photoURL,
     };
   };
 
@@ -79,6 +116,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     e.preventDefault();
     if (!profile || !activeConv || !text.trim() || sending) return;
     setSending(true);
+    setMsgError('');
     try {
       await sendDirectMessage({
         conversation: activeConv,
@@ -86,6 +124,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         text,
       });
       setText('');
+    } catch (err) {
+      setMsgError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setSending(false);
     }
@@ -93,8 +133,10 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const handleImageAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file || !profile || !activeConv) return;
     setSending(true);
+    setMsgError('');
     try {
       const img = await compressImageFile(file, 960, 120000);
       await sendDirectMessage({
@@ -102,6 +144,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         sender: profile,
         imageUrl: img,
       });
+    } catch (err) {
+      setMsgError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setSending(false);
     }
@@ -246,9 +290,18 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                       }`}
                     >
                       {m.imageUrl && (
-                        <div className="mb-2 rounded-xl overflow-hidden max-w-[240px]">
-                          <MediaImage src={m.imageUrl} alt="Attachment" />
-                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setLightboxImage(m.imageUrl!)}
+                          aria-label={t('viewFullImage')}
+                          className="mb-2 rounded-xl overflow-hidden max-w-[240px] max-h-[240px] bg-black/10 block cursor-zoom-in"
+                        >
+                          <MediaImage
+                            src={m.imageUrl}
+                            alt="Attachment"
+                            className="w-auto h-auto max-w-full max-h-[240px] object-contain"
+                          />
+                        </button>
                       )}
                       {m.text && <p className="break-words">{m.text}</p>}
                     </div>
@@ -266,6 +319,11 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
               })}
             </div>
 
+            {msgError && (
+              <p className="px-4 py-1.5 text-xs text-rose-600 border-t border-slate-100 dark:border-slate-800">
+                {msgError}
+              </p>
+            )}
             {isOtherBlocked ? (
               <div className="p-4 border-t border-slate-100 dark:border-slate-800 text-center text-xs text-rose-600">
                 {t('blockUser')}
@@ -304,6 +362,11 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
           </>
         )}
       </section>
+      <ImageLightboxModal
+        src={lightboxImage}
+        alt="Attachment"
+        onClose={() => setLightboxImage(null)}
+      />
     </div>
   );
 };

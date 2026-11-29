@@ -20,7 +20,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
+  orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -774,6 +777,125 @@ async function main() {
       );
       await assertSucceeds(
         getDocs(query(collection(user1Db, 'notifications'), where('recipientId', '==', USER_1_UID)))
+      );
+    });
+
+    await check('Cross-user profile read, edit, public/private profile post queries, and follow lists succeed with rules', async () => {
+      await assertSucceeds(getDoc(doc(user2Db, 'users', USER_1_UID)));
+      await assertSucceeds(
+        updateDoc(doc(user1Db, 'users', USER_1_UID), {
+          displayName: 'Creator One Updated',
+          bio: 'Updated creator bio',
+          photoURL: '',
+          coverURL: '',
+          isPrivateAccount: true,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      await assertSucceeds(
+        getDocs(
+          query(
+            collection(user2Db, 'posts'),
+            where('authorId', '==', USER_1_UID),
+            where('privacy', '==', 'public'),
+            orderBy('createdAt', 'desc'),
+            limit(20)
+          )
+        )
+      );
+      await assertFails(
+        getDocs(query(collection(user2Db, 'posts'), where('authorId', '==', USER_1_UID)))
+      );
+      await assertSucceeds(
+        getDocs(query(collection(user2Db, 'follows'), where('followingId', '==', USER_1_UID), limit(50)))
+      );
+      await assertSucceeds(
+        getDocs(query(collection(user2Db, 'follows'), where('followerId', '==', USER_1_UID), limit(50)))
+      );
+    });
+
+    await check('Multi-user comment transaction create, read sync, cross-user delete block, and owner delete succeed', async () => {
+      const postRef2 = doc(user2Db, 'posts', 'post_valid_1');
+      const cmtRef2 = doc(user2Db, 'posts', 'post_valid_1', 'comments', 'cmt_tx_2');
+      await assertSucceeds(
+        runTransaction(user2Db, async (tx) => {
+          const postSnap = await tx.get(postRef2);
+          const count = Number(postSnap.data()?.commentsCount ?? 0);
+          tx.set(cmtRef2, {
+            authorId: USER_2_UID,
+            authorName: 'Creator Two',
+            authorUsername: 'creator_two',
+            content: 'Transactional cross-user comment',
+            createdAt: serverTimestamp(),
+          });
+          tx.update(postRef2, {
+            commentsCount: count + 1,
+            updatedAt: serverTimestamp(),
+          });
+        })
+      );
+
+      const commentsSnap = await assertSucceeds(
+        getDocs(
+          query(
+            collection(user1Db, 'posts', 'post_valid_1', 'comments'),
+            orderBy('createdAt', 'desc'),
+            limit(100)
+          )
+        )
+      );
+      assert.ok(commentsSnap.docs.some((d) => d.id === 'cmt_tx_2'));
+
+      // User 1 did not author cmt_tx_2 and is not a moderator -> cannot delete User 2's comment
+      await assertFails(deleteDoc(doc(user1Db, 'posts', 'post_valid_1', 'comments', 'cmt_tx_2')));
+
+      // User 2 deletes own comment and decrements commentsCount via transaction
+      await assertSucceeds(
+        runTransaction(user2Db, async (tx) => {
+          const [cmtSnap, postSnap] = await Promise.all([tx.get(cmtRef2), tx.get(postRef2)]);
+          assert.equal(cmtSnap.exists(), true);
+          const count = Number(postSnap.data()?.commentsCount ?? 0);
+          tx.delete(cmtRef2);
+          tx.update(postRef2, {
+            commentsCount: Math.max(0, count - 1),
+            updatedAt: serverTimestamp(),
+          });
+        })
+      );
+
+      const postAfter = await getDoc(doc(user1Db, 'posts', 'post_valid_1'));
+      assert.equal(postAfter.data()?.commentsCount, 0);
+    });
+
+    await check('Legacy user doc without isSuspended field can read profiles, list users, and create comments', async () => {
+      const legacyUid = 'legacy_mobile_user_009';
+      await testEnv.withSecurityRulesDisabled(async (ctx) => {
+        const adminSdkDb = ctx.firestore();
+        await setDoc(doc(adminSdkDb, 'users', legacyUid), {
+          uid: legacyUid,
+          username: 'legacy_user',
+          displayName: 'Legacy User',
+          followersCount: 0,
+          followingCount: 0,
+          postsCount: 0,
+          isVerified: false,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      });
+      const legacyDb = testEnv
+        .authenticatedContext(legacyUid, { email: 'legacy@vybe.test', email_verified: true })
+        .firestore();
+      await assertSucceeds(getDoc(doc(legacyDb, 'users', USER_1_UID)));
+      await assertSucceeds(getDocs(collection(legacyDb, 'users')));
+      await assertSucceeds(
+        setDoc(doc(legacyDb, 'posts', 'post_valid_1', 'comments', 'cmt_legacy_1'), {
+          authorId: legacyUid,
+          authorName: 'Legacy User',
+          authorUsername: 'legacy_user',
+          content: 'Comment from legacy account',
+          createdAt: serverTimestamp(),
+        })
       );
     });
 

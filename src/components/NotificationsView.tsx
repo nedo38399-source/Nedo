@@ -17,17 +17,19 @@ import {
   markAllNotificationsRead,
   markNotificationRead,
 } from '../services/vybeData';
-import type { NotificationItem, NotificationType } from '../types/vybe';
+import type { NotificationItem, NotificationType, UserPublic } from '../types/vybe';
 import { formatRelativeTime } from '../utils/imageCompressor';
 import { UserAvatar } from './MediaImage';
 
 interface NotificationsViewProps {
   notifications: NotificationItem[];
+  usersMap?: Record<string, UserPublic>;
   onOpenProfile: (uid: string) => void;
 }
 
 export const NotificationsView: React.FC<NotificationsViewProps> = ({
   notifications,
+  usersMap,
   onOpenProfile,
 }) => {
   const { privateData } = useAuth();
@@ -105,28 +107,33 @@ export const NotificationsView: React.FC<NotificationsViewProps> = ({
         </div>
       ) : (
         <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] divide-y divide-slate-100 dark:divide-slate-800">
-          {filtered.map((n) => (
-            <button
-              key={n.id}
-              type="button"
-              onClick={async () => {
-                if (!n.read) await markNotificationRead(n.id);
-                onOpenProfile(n.actorId);
-              }}
-              className={`w-full p-4 flex items-center gap-3 text-start transition-colors ${
-                !n.read ? 'bg-violet-50/50 dark:bg-violet-950/20' : ''
-              }`}
-            >
-              <UserAvatar src={n.actorPhoto} name={n.actorName || 'User'} sizeClass="w-10 h-10" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm text-slate-900 dark:text-white">{n.message}</p>
-                <p className="mt-0.5 text-xs text-slate-500">
-                  {formatRelativeTime(n.createdAt, language)}
-                </p>
-              </div>
-              <div className="shrink-0">{iconForType(n.type)}</div>
-            </button>
-          ))}
+          {filtered.map((n) => {
+            const liveActor = usersMap?.[n.actorId];
+            const actorPhoto = liveActor ? liveActor.photoURL : n.actorPhoto;
+            const actorName = liveActor?.displayName || n.actorName || 'User';
+            return (
+              <button
+                key={n.id}
+                type="button"
+                onClick={async () => {
+                  if (!n.read) await markNotificationRead(n.id);
+                  onOpenProfile(n.actorId);
+                }}
+                className={`w-full p-4 flex items-center gap-3 text-start transition-colors ${
+                  !n.read ? 'bg-violet-50/50 dark:bg-violet-950/20' : ''
+                }`}
+              >
+                <UserAvatar src={actorPhoto} name={actorName} sizeClass="w-10 h-10" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm text-slate-900 dark:text-white">{n.message}</p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {formatRelativeTime(n.createdAt, language)}
+                  </p>
+                </div>
+                <div className="shrink-0">{iconForType(n.type)}</div>
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

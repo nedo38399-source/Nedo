@@ -20,7 +20,7 @@ import type {
   UserPublic,
 } from '../types/vybe';
 import { sanitizeExternalUrl } from '../utils/imageCompressor';
-import { MediaImage, UserAvatar } from './MediaImage';
+import { AmbientImageBackdrop, MediaImage, UserAvatar } from './MediaImage';
 import { PostCard } from './PostCard';
 
 const FeedPostTracker: React.FC<{
@@ -77,11 +77,13 @@ const FeedPostTracker: React.FC<{
 interface HomeFeedProps {
   posts: Post[];
   users?: UserPublic[];
+  usersMap?: Record<string, UserPublic>;
   ads: Advertisement[];
   followingIds: string[];
   savedPostIds: string[];
   blockedUserIds: string[];
   isAdmin?: boolean;
+  onNeedUsers?: (uids: string[]) => void;
   onToggleFollow: (uid: string) => void;
   onToggleSave: (postId: string) => void;
   onOpenProfile: (uid: string) => void;
@@ -94,11 +96,13 @@ interface HomeFeedProps {
 export const HomeFeedView: React.FC<HomeFeedProps> = ({
   posts,
   users = [],
+  usersMap,
   ads,
   followingIds,
   savedPostIds,
   blockedUserIds,
   isAdmin = false,
+  onNeedUsers,
   onToggleFollow,
   onToggleSave,
   onOpenProfile,
@@ -294,9 +298,11 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
             <FeedPostTracker key={post.id} post={post}>
               <PostCard
                 post={post}
+                usersMap={usersMap}
                 isFollowingAuthor={followingIds.includes(post.authorId)}
                 isSaved={savedPostIds.includes(post.id)}
                 isAdmin={isAdmin}
+                onNeedUsers={onNeedUsers}
                 onToggleFollowAuthor={onToggleFollow}
                 onToggleSave={onToggleSave}
                 onOpenProfile={onOpenProfile}
@@ -316,11 +322,13 @@ export const HomeFeedView: React.FC<HomeFeedProps> = ({
 interface ExploreViewProps {
   posts: Post[];
   users: UserPublic[];
+  usersMap?: Record<string, UserPublic>;
   communities: Community[];
   followingIds: string[];
   blockedUserIds?: string[];
   onToggleFollow: (uid: string) => void;
   onOpenProfile: (uid: string) => void;
+  onOpenPost?: (post: Post) => void;
   onOpenCommunity: (c: Community) => void;
   onSelectHashtag: (tag: string) => void;
 }
@@ -328,11 +336,13 @@ interface ExploreViewProps {
 export const ExploreView: React.FC<ExploreViewProps> = ({
   posts,
   users,
+  usersMap,
   communities,
   followingIds,
   blockedUserIds = [],
   onToggleFollow,
   onOpenProfile,
+  onOpenPost,
   onOpenCommunity,
   onSelectHashtag,
 }) => {
@@ -459,8 +469,17 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
               onClick={() => onOpenCommunity(c)}
               className="rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden text-start hover:border-violet-400 transition-colors"
             >
-              <div className="aspect-[16/9] bg-slate-100 dark:bg-slate-900">
-                <MediaImage src={c.coverUrl} alt={c.name} fallbackText={c.name} />
+              <div className="relative aspect-[16/9] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+                <AmbientImageBackdrop
+                  src={c.coverUrl}
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
+                />
+                <MediaImage
+                  src={c.coverUrl}
+                  alt={c.name}
+                  fallbackText={c.name}
+                  className="relative z-[1] w-full h-full object-contain"
+                />
               </div>
               <div className="p-3">
                 <p className="text-sm font-semibold text-slate-900 dark:text-white truncate">
@@ -483,27 +502,32 @@ export const ExploreView: React.FC<ExploreViewProps> = ({
           {t('trendingPosts')}
         </h2>
         <div className="grid sm:grid-cols-2 gap-3">
-          {trendingPosts.map((p) => (
-            <button
-              key={p.id}
-              type="button"
-              onClick={() => onOpenProfile(p.authorId)}
-              className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-4 text-start hover:border-violet-400 transition-colors"
-            >
-              <div className="flex items-center gap-2">
-                <UserAvatar src={p.authorPhoto} name={p.authorName} sizeClass="w-7 h-7" />
-                <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
-                  {p.authorName}
-                </span>
-              </div>
-              <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
-                {p.content}
-              </p>
-              <p className="mt-2 text-xs text-slate-400 tabular-nums">
-                {p.likesCount} {t('likes')} · {p.commentsCount} {t('comments')}
-              </p>
-            </button>
-          ))}
+          {trendingPosts.map((p) => {
+            const liveAuthor = usersMap?.[p.authorId];
+            const authorPhoto = liveAuthor ? liveAuthor.photoURL : p.authorPhoto;
+            const authorName = liveAuthor?.displayName || p.authorName;
+            return (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => (onOpenPost ? onOpenPost(p) : onOpenProfile(p.authorId))}
+                className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-4 text-start hover:border-violet-400 transition-colors"
+              >
+                <div className="flex items-center gap-2">
+                  <UserAvatar src={authorPhoto} name={authorName} sizeClass="w-7 h-7" />
+                  <span className="text-xs font-semibold text-slate-900 dark:text-white truncate">
+                    {authorName}
+                  </span>
+                </div>
+                <p className="mt-2 text-xs text-slate-600 dark:text-slate-300 line-clamp-3">
+                  {p.content}
+                </p>
+                <p className="mt-2 text-xs text-slate-400 tabular-nums">
+                  {p.likesCount} {t('likes')} · {p.commentsCount} {t('comments')}
+                </p>
+              </button>
+            );
+          })}
         </div>
       </section>
     </div>
@@ -514,9 +538,11 @@ interface GlobalSearchViewProps {
   initialQuery?: string;
   posts: Post[];
   users: UserPublic[];
+  usersMap?: Record<string, UserPublic>;
   communities: Community[];
   products: MarketplaceProduct[];
   onOpenProfile: (uid: string) => void;
+  onOpenPost?: (post: Post) => void;
   onOpenCommunity: (c: Community) => void;
   onOpenProduct: (p: MarketplaceProduct) => void;
 }
@@ -525,9 +551,11 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   initialQuery = '',
   posts,
   users,
+  usersMap,
   communities,
   products,
   onOpenProfile,
+  onOpenPost,
   onOpenCommunity,
   onOpenProduct,
 }) => {
@@ -633,21 +661,24 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
             {t('posts')} ({matchedPosts.length})
           </h3>
           <div className="space-y-2.5">
-            {matchedPosts.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                onClick={() => onOpenProfile(p.authorId)}
-                className="w-full p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-violet-400 text-start"
-              >
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">
-                  {p.authorName} · @{p.authorUsername}
-                </p>
-                <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                  {p.content}
-                </p>
-              </button>
-            ))}
+            {matchedPosts.map((p) => {
+              const liveAuthor = usersMap?.[p.authorId];
+              return (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => (onOpenPost ? onOpenPost(p) : onOpenProfile(p.authorId))}
+                  className="w-full p-3 rounded-xl border border-slate-100 dark:border-slate-800 hover:border-violet-400 text-start"
+                >
+                  <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                    {liveAuthor?.displayName || p.authorName} · @{liveAuthor?.username || p.authorUsername}
+                  </p>
+                  <p className="mt-1 text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                    {p.content}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </section>
 

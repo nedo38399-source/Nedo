@@ -20,36 +20,43 @@ export async function compressImageFile(
       el.src = bitmapUrl;
     });
 
-    const scale = Math.min(1, maxWidth / Math.max(img.width, img.height, 1));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
+    const baseScale = Math.min(1, maxWidth / Math.max(img.width, img.height, 1));
+    let width = Math.max(1, Math.round(img.width * baseScale));
+    let height = Math.max(1, Math.round(img.height * baseScale));
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) {
-      throw new Error('Canvas context unavailable.');
-    }
-    ctx.drawImage(img, 0, 0, width, height);
-
-    let quality = 0.82;
-    let dataUrl = canvas.toDataURL('image/jpeg', quality);
-    while (dataUrl.length > maxBytes && quality > 0.35) {
-      quality -= 0.12;
-      dataUrl = canvas.toDataURL('image/jpeg', quality);
-    }
-
-    if (dataUrl.length > maxBytes * 1.4) {
-      // Scale down further if still large
-      const smallerCanvas = document.createElement('canvas');
-      smallerCanvas.width = Math.round(width * 0.65);
-      smallerCanvas.height = Math.round(height * 0.65);
-      const sCtx = smallerCanvas.getContext('2d');
-      if (sCtx) {
-        sCtx.drawImage(canvas, 0, 0, smallerCanvas.width, smallerCanvas.height);
-        dataUrl = smallerCanvas.toDataURL('image/jpeg', 0.68);
+    const encodeAt = (w: number, h: number, quality: number): string => {
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        throw new Error('Canvas context unavailable.');
       }
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+      return canvas.toDataURL('image/jpeg', quality);
+    };
+
+    let dataUrl = '';
+    for (let pass = 0; pass < 5; pass++) {
+      let quality = 0.84;
+      dataUrl = encodeAt(width, height, quality);
+      while (dataUrl.length > maxBytes && quality > 0.34) {
+        quality = Math.max(0.3, quality - 0.12);
+        dataUrl = encodeAt(width, height, quality);
+      }
+      if (dataUrl.length <= maxBytes) {
+        return dataUrl;
+      }
+      width = Math.max(64, Math.round(width * 0.72));
+      height = Math.max(64, Math.round(height * 0.72));
+    }
+
+    if (dataUrl.length > maxBytes) {
+      throw new Error(
+        `Image exceeds maximum size (${Math.round(maxBytes / 1000)} KB) after compression.`
+      );
     }
 
     return dataUrl;
@@ -58,10 +65,38 @@ export async function compressImageFile(
   }
 }
 
+export function sanitizeMediaUrl(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+
+  const dataMatch = trimmed.match(
+    /^data:(image\/(?:png|jpeg|jpg|pjpeg|gif|webp|avif|bmp|heic|heif|x-icon|vnd\.microsoft\.icon))(?:;charset=[a-z0-9_-]+)?;base64,([A-Za-z0-9+/=\s]+)$/i
+  );
+  if (dataMatch) {
+    const cleanPayload = dataMatch[2].replace(/\s+/g, '');
+    if (cleanPayload.length > 0) {
+      return `data:${dataMatch[1].toLowerCase()};base64,${cleanPayload}`;
+    }
+    return '';
+  }
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString();
+    }
+  } catch {
+    return '';
+  }
+  return '';
+}
+
 export function sanitizeExternalUrl(raw?: string): string {
   if (!raw) return '#';
   const trimmed = raw.trim();
-  if (trimmed.startsWith('/')) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
   try {
     const parsed = new URL(trimmed);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

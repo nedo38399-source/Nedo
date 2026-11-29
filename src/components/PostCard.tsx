@@ -24,15 +24,23 @@ import {
   togglePostLike,
 } from '../services/vybeData';
 import { recordPositiveInteraction } from '../services/feedAlgorithm';
-import type { Post, PostComment } from '../types/vybe';
+import type { Post, PostComment, UserPublic } from '../types/vybe';
 import { formatRelativeTime, sanitizeExternalUrl } from '../utils/imageCompressor';
-import { ImageLightboxModal, MediaImage, UserAvatar } from './MediaImage';
+import {
+  AmbientImageBackdrop,
+  ImageLightboxModal,
+  MediaImage,
+  UserAvatar,
+} from './MediaImage';
 
 interface PostCardProps {
   post: Post;
+  usersMap?: Record<string, UserPublic>;
   isFollowingAuthor: boolean;
   isSaved: boolean;
   isAdmin?: boolean;
+  defaultCommentsOpen?: boolean;
+  onNeedUsers?: (uids: string[]) => void;
   onToggleFollowAuthor: (authorId: string) => void;
   onToggleSave: (postId: string) => void;
   onOpenProfile: (uid: string) => void;
@@ -44,9 +52,12 @@ interface PostCardProps {
 
 export const PostCard: React.FC<PostCardProps> = ({
   post,
+  usersMap,
   isFollowingAuthor,
   isSaved,
   isAdmin = false,
+  defaultCommentsOpen = false,
+  onNeedUsers,
   onToggleFollowAuthor,
   onToggleSave,
   onOpenProfile,
@@ -61,8 +72,9 @@ export const PostCard: React.FC<PostCardProps> = ({
   const [likesCount, setLikesCount] = useState(post.likesCount || 0);
   const [sharesCount, setSharesCount] = useState(post.sharesCount || 0);
   const [commentsCount, setCommentsCount] = useState(post.commentsCount || 0);
-  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(defaultCommentsOpen);
   const [comments, setComments] = useState<PostComment[]>([]);
+  const [hasLoadedComments, setHasLoadedComments] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentsError, setCommentsError] = useState('');
   const [commentsRetryKey, setCommentsRetryKey] = useState(0);
@@ -76,6 +88,15 @@ export const PostCard: React.FC<PostCardProps> = ({
   const likingRef = useRef(false);
   const tRef = useRef(t);
   tRef.current = t;
+  const onNeedUsersRef = useRef(onNeedUsers);
+  onNeedUsersRef.current = onNeedUsers;
+
+  useEffect(() => {
+    setComments([]);
+    setHasLoadedComments(false);
+    setCommentsError('');
+    setCommentActionError('');
+  }, [post.id]);
 
   useEffect(() => {
     setLikesCount(post.likesCount || 0);
@@ -86,8 +107,14 @@ export const PostCard: React.FC<PostCardProps> = ({
   }, [post.sharesCount]);
 
   useEffect(() => {
-    setCommentsCount(post.commentsCount || 0);
-  }, [post.commentsCount]);
+    setCommentsCount(
+      hasLoadedComments
+        ? comments.length < 100
+          ? comments.length
+          : Math.max(post.commentsCount || 0, comments.length)
+        : Math.max(0, post.commentsCount || 0)
+    );
+  }, [post.commentsCount, hasLoadedComments, comments.length]);
 
   useEffect(() => {
     if (!profile) return;
@@ -110,9 +137,15 @@ export const PostCard: React.FC<PostCardProps> = ({
       post.id,
       (list) => {
         setComments(list);
-        setCommentsCount(list.length < 100 ? list.length : Math.max(post.commentsCount || 0, list.length));
+        setHasLoadedComments(true);
+        setCommentsCount(
+          list.length < 100 ? list.length : Math.max(post.commentsCount || 0, list.length)
+        );
         setCommentsLoading(false);
         setCommentsError('');
+        if (onNeedUsersRef.current && list.length > 0) {
+          onNeedUsersRef.current(list.map((c) => c.authorId));
+        }
       },
       (err) => {
         setCommentsLoading(false);
@@ -202,6 +235,11 @@ export const PostCard: React.FC<PostCardProps> = ({
   };
 
   const isOwn = profile?.uid === post.authorId;
+  const liveAuthor = usersMap?.[post.authorId];
+  const authorName = liveAuthor?.displayName || post.authorName;
+  const authorUsername = liveAuthor?.username || post.authorUsername;
+  const authorPhoto = liveAuthor ? liveAuthor.photoURL : post.authorPhoto;
+  const authorVerified = liveAuthor ? liveAuthor.isVerified : post.authorVerified;
 
   return (
     <>
@@ -213,13 +251,13 @@ export const PostCard: React.FC<PostCardProps> = ({
             onClick={() => onOpenProfile(post.authorId)}
             className="flex items-center gap-3 text-start min-w-0 group"
           >
-            <UserAvatar src={post.authorPhoto} name={post.authorName} sizeClass="w-10 h-10" />
+            <UserAvatar src={authorPhoto} name={authorName} sizeClass="w-10 h-10" />
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-sm text-slate-900 dark:text-white group-hover:text-violet-600 dark:group-hover:text-cyan-400 truncate">
-                  {post.authorName}
+                  {authorName}
                 </span>
-                {post.authorVerified && (
+                {authorVerified && (
                   <span
                     className="inline-flex items-center justify-center w-4 h-4 rounded-full bg-blue-600 text-white shrink-0"
                     title={t('verifiedAccount')}
@@ -229,7 +267,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                 )}
               </div>
               <div className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
-                <span className="truncate">@{post.authorUsername}</span>
+                <span className="truncate">@{authorUsername}</span>
                 <span aria-hidden="true">·</span>
                 <span className="whitespace-nowrap">{formatRelativeTime(post.createdAt, language)}</span>
                 <span aria-hidden="true">·</span>
@@ -379,11 +417,8 @@ export const PostCard: React.FC<PostCardProps> = ({
                     aria-label={t('viewFullImage')}
                     className="relative h-48 sm:h-60 rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 flex items-center justify-center cursor-zoom-in"
                   >
-                    <img
+                    <AmbientImageBackdrop
                       src={url}
-                      alt=""
-                      aria-hidden="true"
-                      referrerPolicy="no-referrer"
                       className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
                     />
                     <MediaImage
@@ -480,6 +515,10 @@ export const PostCard: React.FC<PostCardProps> = ({
               <div className="space-y-2.5 max-h-64 overflow-y-auto pe-1">
                 {comments.map((c) => {
                   const canDelete = profile?.uid === c.authorId || isAdmin;
+                  const liveCommenter = usersMap?.[c.authorId];
+                  const commenterName = liveCommenter?.displayName || c.authorName;
+                  const commenterUsername = liveCommenter?.username || c.authorUsername;
+                  const commenterPhoto = liveCommenter ? liveCommenter.photoURL : c.authorPhoto;
                   return (
                     <div key={c.id} className="flex items-start gap-2.5">
                       <button
@@ -487,7 +526,7 @@ export const PostCard: React.FC<PostCardProps> = ({
                         onClick={() => onOpenProfile(c.authorId)}
                         className="shrink-0"
                       >
-                        <UserAvatar src={c.authorPhoto} name={c.authorName} sizeClass="w-7 h-7" />
+                        <UserAvatar src={commenterPhoto} name={commenterName} sizeClass="w-7 h-7" />
                       </button>
                       <div className="flex-1 min-w-0 rounded-xl bg-slate-50 dark:bg-slate-900 px-3 py-2">
                         <div className="flex items-center justify-between gap-2">
@@ -497,9 +536,9 @@ export const PostCard: React.FC<PostCardProps> = ({
                             className="flex flex-wrap items-center gap-1.5 text-xs text-start min-w-0"
                           >
                             <span className="font-semibold text-slate-900 dark:text-white truncate">
-                              {c.authorName}
+                              {commenterName}
                             </span>
-                            <span className="text-slate-400 truncate">@{c.authorUsername}</span>
+                            <span className="text-slate-400 truncate">@{commenterUsername}</span>
                             <span className="text-slate-400" aria-hidden="true">·</span>
                             <span className="text-[11px] text-slate-400 whitespace-nowrap">
                               {formatRelativeTime(c.createdAt, language)}

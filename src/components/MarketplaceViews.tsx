@@ -15,9 +15,14 @@ import {
   createMarketplaceProduct,
   updateMarketplaceProductStatus,
 } from '../services/vybeData';
-import type { MarketplaceProduct } from '../types/vybe';
+import type { MarketplaceProduct, UserPublic } from '../types/vybe';
 import { compressImageFile } from '../utils/imageCompressor';
-import { MediaImage, UserAvatar } from './MediaImage';
+import {
+  AmbientImageBackdrop,
+  ImageLightboxModal,
+  MediaImage,
+  UserAvatar,
+} from './MediaImage';
 
 interface MarketplaceViewProps {
   products: MarketplaceProduct[];
@@ -42,6 +47,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
   const [location, setLocation] = useState(profile?.country || 'Global');
   const [imageUrls, setImageUrls] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
+  const [formError, setFormError] = useState('');
 
   const categories = ['All', 'Audio Gear', 'Photography', 'Design Tools', 'Digital Assets', 'Other'];
 
@@ -57,6 +63,7 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
     e.preventDefault();
     if (!profile) return;
     setBusy(true);
+    setFormError('');
     try {
       await createMarketplaceProduct({
         seller: profile,
@@ -73,6 +80,8 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
       setDescription('');
       setPrice('');
       setImageUrls([]);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setBusy(false);
     }
@@ -137,11 +146,16 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
               onClick={() => onSelectProduct(item)}
               className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden text-start hover:border-violet-400 transition-colors flex flex-col"
             >
-              <div className="aspect-[4/3] bg-slate-100 dark:bg-slate-900">
+              <div className="relative aspect-[4/3] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+                <AmbientImageBackdrop
+                  src={item.imageUrls?.[0]}
+                  className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
+                />
                 <MediaImage
                   src={item.imageUrls?.[0]}
                   alt={item.title}
                   fallbackText={item.title}
+                  className="relative z-[1] w-full h-full object-contain"
                 />
               </div>
               <div className="p-4 flex-1 flex flex-col justify-between">
@@ -278,14 +292,22 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
                   multiple
                   onChange={async (e) => {
                     const files = Array.from(e.target.files || []).slice(0, 3);
-                    const imgs = await Promise.all(
-                      files.map((f) => compressImageFile(f, 960, 100000))
-                    );
-                    setImageUrls(imgs);
+                    e.target.value = '';
+                    if (files.length === 0) return;
+                    setFormError('');
+                    try {
+                      const imgs = await Promise.all(
+                        files.map((f) => compressImageFile(f, 960, 100000))
+                      );
+                      setImageUrls(imgs);
+                    } catch (err) {
+                      setFormError(err instanceof Error ? err.message : t('errorGeneric'));
+                    }
                   }}
                   className="text-xs text-slate-600 dark:text-slate-300"
                 />
               </div>
+              {formError && <p className="text-xs text-rose-600">{formError}</p>}
               <button
                 type="submit"
                 disabled={busy}
@@ -303,15 +325,21 @@ export const MarketplaceView: React.FC<MarketplaceViewProps> = ({
 
 export const ProductDetailsView: React.FC<{
   product: MarketplaceProduct;
+  usersMap?: Record<string, UserPublic>;
   onBack: () => void;
   onContactSeller: (sellerId: string) => void;
   onOpenProfile: (uid: string) => void;
   onReportProduct: (productId: string) => void;
-}> = ({ product, onBack, onContactSeller, onOpenProfile, onReportProduct }) => {
+}> = ({ product, usersMap, onBack, onContactSeller, onOpenProfile, onReportProduct }) => {
   const { profile } = useAuth();
   const { t, isRTL } = useLanguage();
+  const [lightboxOpen, setLightboxOpen] = useState(false);
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
   const isSeller = profile?.uid === product.sellerId;
+  const liveSeller = usersMap?.[product.sellerId];
+  const sellerName = liveSeller?.displayName || product.sellerName;
+  const sellerUsername = liveSeller?.username || product.sellerUsername || 'seller';
+  const sellerPhoto = liveSeller ? liveSeller.photoURL : product.sellerPhoto;
 
   return (
     <div className="space-y-5">
@@ -325,12 +353,27 @@ export const ProductDetailsView: React.FC<{
       </button>
 
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden grid lg:grid-cols-2">
-        <div className="aspect-[4/3] lg:aspect-auto bg-slate-100 dark:bg-slate-900">
-          <MediaImage
+        <div className="relative aspect-[4/3] lg:aspect-auto min-h-[260px] bg-slate-100 dark:bg-slate-900 overflow-hidden">
+          <AmbientImageBackdrop
             src={product.imageUrls?.[0]}
-            alt={product.title}
-            fallbackText={product.title}
+            className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-45"
           />
+          <button
+            type="button"
+            disabled={!product.imageUrls?.[0]}
+            onClick={() => product.imageUrls?.[0] && setLightboxOpen(true)}
+            aria-label={product.imageUrls?.[0] ? t('viewFullImage') : product.title}
+            className={`relative z-[1] w-full h-full flex items-center justify-center ${
+              product.imageUrls?.[0] ? 'cursor-zoom-in' : 'cursor-default'
+            }`}
+          >
+            <MediaImage
+              src={product.imageUrls?.[0]}
+              alt={product.title}
+              fallbackText={product.title}
+              className="w-full h-full object-contain max-h-[420px]"
+            />
+          </button>
         </div>
         <div className="p-6 flex flex-col justify-between space-y-5">
           <div className="space-y-3">
@@ -364,12 +407,12 @@ export const ProductDetailsView: React.FC<{
               onClick={() => onOpenProfile(product.sellerId)}
               className="flex items-center gap-3 text-start"
             >
-              <UserAvatar src={product.sellerPhoto} name={product.sellerName} />
+              <UserAvatar src={sellerPhoto} name={sellerName} />
               <div>
                 <p className="text-sm font-semibold text-slate-900 dark:text-white">
-                  {product.sellerName}
+                  {sellerName}
                 </p>
-                <p className="text-xs text-slate-500">@{product.sellerUsername || 'seller'}</p>
+                <p className="text-xs text-slate-500">@{sellerUsername}</p>
               </div>
             </button>
 
@@ -409,6 +452,11 @@ export const ProductDetailsView: React.FC<{
           </div>
         </div>
       </div>
+      <ImageLightboxModal
+        src={lightboxOpen ? product.imageUrls?.[0] || null : null}
+        alt={product.title}
+        onClose={() => setLightboxOpen(false)}
+      />
     </div>
   );
 };

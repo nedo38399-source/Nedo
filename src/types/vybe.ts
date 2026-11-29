@@ -26,6 +26,7 @@ export type ScreenRoute =
   | 'help_support'
   | 'report_content'
   | 'blocked_users'
+  | 'post_details'
   | 'admin_dashboard';
 
 export type AdminRole = 'super_admin' | 'admin' | 'moderator';

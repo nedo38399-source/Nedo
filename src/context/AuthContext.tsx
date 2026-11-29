@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   deleteUser,
@@ -70,6 +70,7 @@ interface AuthContextValue {
   refreshVerification: () => Promise<boolean>;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
+  syncAuthDisplayName: (displayName: string) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | undefined>(undefined);
@@ -93,6 +94,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isAuthReady, setIsAuthReady] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const pendingSignupExtraRef = useRef<
+    Record<string, { displayName?: string; username?: string; country?: string }>
+  >({});
+  const inFlightBootstrapRef = useRef<Map<string, Promise<UserPublic>>>(new Map());
+
   useEffect(() => {
     testFirestoreConnection();
   }, []);
@@ -101,99 +107,145 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     user: User,
     extra?: { displayName?: string; username?: string; country?: string }
   ): Promise<UserPublic> => {
-    const publicRef = doc(db, 'users', user.uid);
-    const privateRef = doc(db, 'users', user.uid, 'private', 'info');
-
-    let publicSnap;
-    try {
-      publicSnap = await getDoc(publicRef);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+    const existingBootstrap = inFlightBootstrapRef.current.get(user.uid);
+    if (existingBootstrap) {
+      return existingBootstrap;
     }
 
-    let publicData: UserPublic;
-    if (!publicSnap.exists()) {
-      const displayName = (
-        extra?.displayName ||
-        user.displayName ||
-        user.email?.split('@')[0] ||
-        'VYBE Creator'
-      ).slice(0, 60);
-      const username = formatUsername(
-        extra?.username || user.email?.split('@')[0] || displayName,
-        user.uid
-      );
-      const newPublic: Record<string, unknown> = {
-        uid: user.uid,
-        username,
-        displayName,
-        bio: 'Creating and connecting on VYBE.',
-        country: (extra?.country || 'Global').slice(0, 64),
-        interests: ['design', 'music', 'photography'],
-        followersCount: 0,
-        followingCount: 0,
-        postsCount: 0,
-        isVerified: false,
-        isSuspended: false,
-        isPrivateAccount: false,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
-      if (user.photoURL) newPublic.photoURL = user.photoURL;
+    const emailKey = (user.email || '').trim().toLowerCase();
+    const resolvedExtra = extra || (emailKey ? pendingSignupExtraRef.current[emailKey] : undefined);
+
+    const run = (async (): Promise<UserPublic> => {
+      const publicRef = doc(db, 'users', user.uid);
+      const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+
+      let publicSnap;
       try {
-        await setDoc(publicRef, newPublic);
+        publicSnap = await getDoc(publicRef);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
       }
-      const created = await getDoc(publicRef);
-      publicData = { uid: user.uid, ...created.data() } as UserPublic;
-    } else {
-      publicData = { uid: user.uid, ...publicSnap.data() } as UserPublic;
-    }
 
-    let privateSnap;
-    try {
-      privateSnap = await getDoc(privateRef);
-    } catch (err) {
-      handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/info`);
-    }
+      let publicData: UserPublic;
+      if (!publicSnap.exists()) {
+        const cleanExtraName = resolvedExtra?.displayName?.trim();
+        const cleanAuthName = user.displayName?.trim();
+        const displayName = (
+          cleanExtraName ||
+          cleanAuthName ||
+          user.email?.split('@')[0] ||
+          'VYBE Creator'
+        ).slice(0, 60);
+        const username = formatUsername(
+          resolvedExtra?.username?.trim() || user.email?.split('@')[0] || displayName,
+          user.uid
+        );
+        const newPublic: Record<string, unknown> = {
+          uid: user.uid,
+          username,
+          displayName,
+          bio: 'Creating and connecting on VYBE.',
+          country: (resolvedExtra?.country?.trim() || 'Global').slice(0, 64),
+          interests: ['design', 'music', 'photography'],
+          followersCount: 0,
+          followingCount: 0,
+          postsCount: 0,
+          isVerified: false,
+          isSuspended: false,
+          isPrivateAccount: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (user.photoURL && user.photoURL.length <= 200000) {
+          newPublic.photoURL = user.photoURL;
+        }
+        try {
+          await setDoc(publicRef, newPublic);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}`);
+        }
+        const created = await getDoc(publicRef);
+        publicData = { uid: user.uid, ...created.data() } as UserPublic;
+      } else {
+        const existingData = publicSnap.data();
+        if (
+          existingData &&
+          existingData.photoURL === undefined &&
+          user.photoURL &&
+          user.photoURL.length <= 200000
+        ) {
+          await setDoc(
+            publicRef,
+            {
+              photoURL: user.photoURL,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          ).catch(() => {});
+          const refreshed = await getDoc(publicRef).catch(() => null);
+          publicData = refreshed?.exists()
+            ? ({ uid: user.uid, ...refreshed.data() } as UserPublic)
+            : ({ uid: user.uid, ...existingData, photoURL: user.photoURL } as UserPublic);
+        } else {
+          publicData = { uid: user.uid, ...existingData } as UserPublic;
+        }
+      }
 
-    if (!privateSnap.exists()) {
-      const newPrivate: Record<string, unknown> = {
-        uid: user.uid,
-        email: user.email || '',
-        blockedUserIds: [],
-        savedPostIds: [],
-        language: localStorage.getItem('vybe_lang') === 'ar' ? 'ar' : 'en',
-        theme: (localStorage.getItem('vybe_theme') as 'light' | 'dark' | 'system') || 'system',
-        notificationPrefs: {
-          follows: true,
-          likes: true,
-          comments: true,
-          mentions: true,
-          messages: true,
-          community: true,
-        },
-        privacySettings: {
-          privateAccount: false,
-          allowMessagesFrom: 'everyone',
-          showActivityStatus: true,
-          showReadReceipts: true,
-          personalizedRecommendations: true,
-          safeContentFilter: true,
-        },
-        subscriptionTier: 'free',
-        updatedAt: serverTimestamp(),
-      };
+      let privateSnap;
       try {
-        await setDoc(privateRef, newPrivate);
+        privateSnap = await getDoc(privateRef);
       } catch (err) {
-        handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/private/info`);
+        handleFirestoreError(err, OperationType.GET, `users/${user.uid}/private/info`);
       }
-    }
 
-    await seedInitialContentIfEmpty(publicData);
-    return publicData;
+      if (!privateSnap.exists()) {
+        const newPrivate: Record<string, unknown> = {
+          uid: user.uid,
+          email: user.email || '',
+          blockedUserIds: [],
+          savedPostIds: [],
+          language: localStorage.getItem('vybe_lang') === 'ar' ? 'ar' : 'en',
+          theme: (localStorage.getItem('vybe_theme') as 'light' | 'dark' | 'system') || 'system',
+          notificationPrefs: {
+            follows: true,
+            likes: true,
+            comments: true,
+            mentions: true,
+            messages: true,
+            community: true,
+          },
+          privacySettings: {
+            privateAccount: false,
+            allowMessagesFrom: 'everyone',
+            showActivityStatus: true,
+            showReadReceipts: true,
+            personalizedRecommendations: true,
+            safeContentFilter: true,
+          },
+          subscriptionTier: 'free',
+          updatedAt: serverTimestamp(),
+        };
+        try {
+          await setDoc(privateRef, newPrivate);
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/private/info`);
+        }
+      }
+
+      if (emailKey) {
+        delete pendingSignupExtraRef.current[emailKey];
+      }
+
+      await seedInitialContentIfEmpty(publicData);
+      return publicData;
+    })();
+
+    inFlightBootstrapRef.current.set(user.uid, run);
+    try {
+      return await run;
+    } finally {
+      inFlightBootstrapRef.current.delete(user.uid);
+    }
   };
 
   useEffect(() => {
@@ -235,7 +287,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       try {
-        await ensureUserDocuments(user);
+        const emailKey = (user.email || '').trim().toLowerCase();
+        const pendingExtra = emailKey ? pendingSignupExtraRef.current[emailKey] : undefined;
+        await ensureUserDocuments(user, pendingExtra);
 
         unsubAuthority = onSnapshot(
           doc(db, 'system', 'authority'),
@@ -426,20 +480,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     country: string;
   }) => {
     setAuthError(null);
+    const trimmedEmail = params.email.trim();
+    const emailKey = trimmedEmail.toLowerCase();
+    const signupExtra = {
+      displayName: params.displayName.trim(),
+      username: params.username.trim(),
+      country: params.country.trim(),
+    };
+    pendingSignupExtraRef.current[emailKey] = signupExtra;
     try {
       const cred = await createUserWithEmailAndPassword(
         auth,
-        params.email.trim(),
+        trimmedEmail,
         params.password
       );
-      await updateProfile(cred.user, { displayName: params.displayName.trim() });
-      await ensureUserDocuments(cred.user, {
-        displayName: params.displayName,
-        username: params.username,
-        country: params.country,
-      });
+      if (signupExtra.displayName) {
+        await updateProfile(cred.user, { displayName: signupExtra.displayName }).catch(() => {});
+      }
+      await ensureUserDocuments(cred.user, signupExtra);
       await sendEmailVerification(cred.user).catch(() => {});
     } catch (err) {
+      delete pendingSignupExtraRef.current[emailKey];
       const m = mapAuthError(err);
       setAuthError(m);
       throw new Error(m);
@@ -487,6 +548,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const syncAuthDisplayName = useCallback(async (displayName: string) => {
+    if (!auth.currentUser) return;
+    const clean = displayName.trim().slice(0, 60);
+    if (!clean) return;
+    await updateProfile(auth.currentUser, { displayName: clean }).catch(() => {});
+  }, []);
+
   return (
     <AuthContext.Provider
       value={{
@@ -514,6 +582,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshVerification,
         logout,
         deleteAccount,
+        syncAuthDisplayName,
       }}
     >
       {children}

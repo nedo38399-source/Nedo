@@ -256,6 +256,13 @@ export const translations = {
     notInterested: 'Not interested',
     postHiddenNotice: 'Post hidden from your feed.',
     undo: 'Undo',
+    profileNotFound: 'Profile not found.',
+    profileLoadError: 'Could not load this profile. Please try again.',
+    privateAccountTitle: 'This account is private',
+    privateAccountDesc: 'Follow this account to see their posts, photos, and connections.',
+    removePhoto: 'Remove photo',
+    usernameTooShort: 'Username must be at least 3 characters (letters, numbers, _, .).',
+    postNotFound: 'Post not found or is no longer available.',
   },
   ar: {
     appName: 'VYBE',
@@ -514,6 +521,13 @@ export const translations = {
     notInterested: 'غير مهتم',
     postHiddenNotice: 'تم إخفاء المنشور من خلاصتك.',
     undo: 'تراجع',
+    profileNotFound: 'تعذر العثور على الملف الشخصي.',
+    profileLoadError: 'تعذر تحميل هذا الملف الشخصي. يرجى المحاولة مرة أخرى.',
+    privateAccountTitle: 'هذا الحساب خاص',
+    privateAccountDesc: 'تابع هذا الحساب لمشاهدة منشوراته وصوره وقائمة المتابعة.',
+    removePhoto: 'إزالة الصورة',
+    usernameTooShort: 'يجب أن يكون اسم المستخدم 3 أحرف على الأقل (أحرف أو أرقام أو _ أو .).',
+    postNotFound: 'تعذر العثور على المنشور أو لم يعد متاحاً.',
   },
 } as const;
 

@@ -66,6 +66,7 @@ service cloud.firestore {
     function isNotSuspended() {
       return isSignedIn() && (
         !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !('isSuspended' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isSuspended == false
       );
     }
@@ -514,6 +515,7 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isValidId(userId) && isSignedIn();
       allow list: if isSignedIn() && (
+        !('isSuspended' in resource.data) ||
         resource.data.isSuspended == false ||
         resource.data.uid == request.auth.uid ||
         hasPermission('manage_users') ||

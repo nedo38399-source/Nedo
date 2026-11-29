@@ -40,6 +40,7 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
 
   const handleImagePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []).slice(0, type === 'multi_image' ? 4 : 1);
+    e.target.value = '';
     if (files.length === 0) return;
     setError('');
     try {
@@ -175,9 +176,13 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
                   {mediaUrls.map((url, idx) => (
                     <div
                       key={idx}
-                      className="relative aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800"
+                      className="relative aspect-square rounded-xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950 flex items-center justify-center"
                     >
-                      <MediaImage src={url} alt={`Upload ${idx + 1}`} />
+                      <MediaImage
+                        src={url}
+                        alt={`Upload ${idx + 1}`}
+                        className="w-full h-full object-contain"
+                      />
                       <button
                         type="button"
                         onClick={() =>

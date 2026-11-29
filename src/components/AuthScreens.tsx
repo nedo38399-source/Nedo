@@ -6,6 +6,7 @@ import { useTheme } from '../context/ThemeContext';
 import { VybeLogo } from './VybeLogo';
 import { MediaImage } from './MediaImage';
 import { PWAInstallButton } from './PWAInstallButton';
+import heroCommunityImg from '../assets/images/vybe_hero_community_1795801852626.jpg';
 
 export type AuthScreenMode = 'login' | 'signup' | 'forgot_password';
 
@@ -80,7 +81,7 @@ export const AuthScreens: React.FC<{
         <div className="hidden lg:block space-y-5">
           <div className="aspect-[16/10] rounded-3xl overflow-hidden border border-slate-200 dark:border-slate-800">
             <MediaImage
-              src="/src/assets/images/vybe_hero_community_1795801852626.jpg"
+              src={heroCommunityImg}
               alt="VYBE Creators"
             />
           </div>

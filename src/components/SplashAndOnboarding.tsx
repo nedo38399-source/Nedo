@@ -4,6 +4,9 @@ import { ArrowLeft, ArrowRight, Compass, Globe, Sparkles } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { VybeLogo } from './VybeLogo';
 import { MediaImage } from './MediaImage';
+import heroCommunityImg from '../assets/images/vybe_hero_community_1795801852626.jpg';
+import musicStudioImg from '../assets/images/vybe_post_music_studio_1795801853575.jpg';
+import architectureImg from '../assets/images/vybe_post_architecture_1795801853772.jpg';
 
 export const SplashScreen: React.FC = () => {
   const { t } = useLanguage();
@@ -43,19 +46,19 @@ export const OnboardingScreens: React.FC<{ onDone: () => void }> = ({ onDone }) 
     {
       title: t('onboard1Title'),
       desc: t('onboard1Desc'),
-      image: '/src/assets/images/vybe_hero_community_1795801852626.jpg',
+      image: heroCommunityImg,
       icon: Globe,
     },
     {
       title: t('onboard2Title'),
       desc: t('onboard2Desc'),
-      image: '/src/assets/images/vybe_post_music_studio_1795801853575.jpg',
+      image: musicStudioImg,
       icon: Sparkles,
     },
     {
       title: t('onboard3Title'),
       desc: t('onboard3Desc'),
-      image: '/src/assets/images/vybe_post_architecture_1795801853772.jpg',
+      image: architectureImg,
       icon: Compass,
     },
   ];

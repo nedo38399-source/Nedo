@@ -22,20 +22,24 @@ import {
   subscribePostComments,
   togglePostLike,
 } from '../services/vybeData';
-import type { Post, PostComment } from '../types/vybe';
+import type { Post, PostComment, UserPublic } from '../types/vybe';
 import { formatRelativeTime, sanitizeExternalUrl } from '../utils/imageCompressor';
 import { UserAvatar } from './MediaImage';
 
 interface ShortVideosViewProps {
   posts: Post[];
+  usersMap?: Record<string, UserPublic>;
   isAdmin?: boolean;
+  onNeedUsers?: (uids: string[]) => void;
   onOpenProfile: (uid: string) => void;
   onOpenCreateVideo: () => void;
 }
 
 export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   posts,
+  usersMap,
   isAdmin = false,
+  onNeedUsers,
   onOpenProfile,
   onOpenCreateVideo,
 }) => {
@@ -57,11 +61,20 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
   const [commentsRetryKey, setCommentsRetryKey] = useState(0);
   const [commentText, setCommentText] = useState('');
   const [submittingComment, setSubmittingComment] = useState(false);
+  const [deletingCommentId, setDeletingCommentId] = useState<string | null>(null);
+  const [commentActionError, setCommentActionError] = useState('');
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const tRef = useRef(t);
   tRef.current = t;
+  const onNeedUsersRef = useRef(onNeedUsers);
+  onNeedUsersRef.current = onNeedUsers;
 
   const current = videos.length > 0 ? videos[Math.min(index, videos.length - 1)] : null;
+
+  useEffect(() => {
+    setComments([]);
+    setCommentActionError('');
+  }, [current?.id]);
 
   useEffect(() => {
     if (!commentsOpen || !current) return;
@@ -73,6 +86,9 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
         setComments(list);
         setCommentsLoading(false);
         setCommentsError('');
+        if (onNeedUsersRef.current && list.length > 0) {
+          onNeedUsersRef.current(list.map((c) => c.authorId));
+        }
       },
       (err) => {
         setCommentsLoading(false);
@@ -122,13 +138,42 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
     e.preventDefault();
     if (!profile || !commentText.trim() || submittingComment) return;
     setSubmittingComment(true);
+    setCommentActionError('');
     try {
       await addPostComment(current, profile, commentText.trim());
       setCommentText('');
+    } catch (err) {
+      setCommentActionError(err instanceof Error ? err.message : t('errorGeneric'));
     } finally {
       setSubmittingComment(false);
     }
   };
+
+  const handleDeleteComment = async (c: PostComment) => {
+    if (!profile || deletingCommentId) return;
+    const prev = comments;
+    setDeletingCommentId(c.id);
+    setCommentActionError('');
+    setComments((list) => list.filter((item) => item.id !== c.id));
+    try {
+      await deletePostComment(current.id, c.id, current.commentsCount || prev.length);
+    } catch (err) {
+      setComments(prev);
+      setCommentActionError(err instanceof Error ? err.message : t('errorGeneric'));
+    } finally {
+      setDeletingCommentId(null);
+    }
+  };
+
+  const liveVideoAuthor = usersMap?.[current.authorId];
+  const videoAuthorName = liveVideoAuthor?.displayName || current.authorName;
+  const videoAuthorUsername = liveVideoAuthor?.username || current.authorUsername;
+  const videoAuthorPhoto = liveVideoAuthor ? liveVideoAuthor.photoURL : current.authorPhoto;
+  const effectiveCommentCount = commentsOpen
+    ? comments.length < 100
+      ? comments.length
+      : Math.max(current.commentsCount || 0, comments.length)
+    : current.commentsCount || 0;
 
   return (
     <div className="max-w-md mx-auto">
@@ -182,13 +227,13 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
               className="flex items-center gap-2.5 text-start"
             >
               <UserAvatar
-                src={current.authorPhoto}
-                name={current.authorName}
+                src={videoAuthorPhoto}
+                name={videoAuthorName}
                 sizeClass="w-9 h-9"
               />
               <div>
-                <p className="text-sm font-bold leading-tight">{current.authorName}</p>
-                <p className="text-xs text-white/75">@{current.authorUsername}</p>
+                <p className="text-sm font-bold leading-tight">{videoAuthorName}</p>
+                <p className="text-xs text-white/75">@{videoAuthorUsername}</p>
               </div>
             </button>
             <p className="text-xs text-white/90 line-clamp-3">{current.content}</p>
@@ -219,7 +264,7 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
               <MessageCircle className="w-5 h-5" />
             </button>
             <span className="text-[11px] font-medium text-white tabular-nums">
-              {current.commentsCount || 0}
+              {effectiveCommentCount}
             </span>
 
             <button
@@ -258,7 +303,7 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
           <div className="absolute inset-x-0 bottom-0 top-1/4 z-20 bg-white dark:bg-[#0D1426] rounded-t-3xl border-t border-slate-200 dark:border-slate-800 p-4 flex flex-col">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100 dark:border-slate-800">
               <h3 className="font-display text-sm font-bold text-slate-900 dark:text-white">
-                {t('comments')} ({Math.max(current.commentsCount || 0, comments.length)})
+                {t('comments')} ({effectiveCommentCount})
               </h3>
               <button
                 type="button"
@@ -288,6 +333,10 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
               ) : (
                 comments.map((c) => {
                   const canDelete = profile?.uid === c.authorId || isAdmin;
+                  const liveCommenter = usersMap?.[c.authorId];
+                  const commenterName = liveCommenter?.displayName || c.authorName;
+                  const commenterUsername = liveCommenter?.username || c.authorUsername;
+                  const commenterPhoto = liveCommenter ? liveCommenter.photoURL : c.authorPhoto;
                   return (
                     <div key={c.id} className="flex items-start gap-2.5">
                       <button
@@ -297,24 +346,23 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
                           onOpenProfile(c.authorId);
                         }}
                       >
-                        <UserAvatar src={c.authorPhoto} name={c.authorName} sizeClass="w-7 h-7" />
+                        <UserAvatar src={commenterPhoto} name={commenterName} sizeClass="w-7 h-7" />
                       </button>
                       <div className="flex-1 min-w-0 rounded-xl bg-slate-50 dark:bg-slate-900 px-3 py-2">
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="font-semibold text-slate-900 dark:text-white truncate">
-                            {c.authorName} ·{' '}
+                            {commenterName} ·{' '}
                             <span className="text-slate-400 font-normal">
-                              @{c.authorUsername} · {formatRelativeTime(c.createdAt, language)}
+                              @{commenterUsername} · {formatRelativeTime(c.createdAt, language)}
                             </span>
                           </span>
                           {canDelete && (
                             <button
                               type="button"
-                              onClick={() =>
-                                deletePostComment(current.id, c.id, current.commentsCount || 0)
-                              }
+                              disabled={deletingCommentId === c.id}
+                              onClick={() => handleDeleteComment(c)}
                               aria-label={t('deleteComment')}
-                              className="text-slate-400 hover:text-rose-600 shrink-0"
+                              className="text-slate-400 hover:text-rose-600 disabled:opacity-50 shrink-0"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
@@ -329,6 +377,10 @@ export const ShortVideosView: React.FC<ShortVideosViewProps> = ({
                 })
               )}
             </div>
+
+            {commentActionError && (
+              <p className="pb-1 text-xs text-rose-600">{commentActionError}</p>
+            )}
 
             <form onSubmit={handleAddComment} className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
               <input

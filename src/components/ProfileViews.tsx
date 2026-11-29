@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,32 +8,41 @@ import {
   Check,
   Edit3,
   Flag,
+  Lock,
   MapPin,
   MessageSquare,
   Share2,
+  Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import {
-  fetchUserPosts,
   fetchUsersByIds,
   getFollowerIds,
   getFollowingIds,
-  getUserPublic,
+  subscribeUserPosts,
+  subscribeUserPublic,
   updateUserPublicProfile,
 } from '../services/vybeData';
 import type { Post, UserPublic } from '../types/vybe';
-import { compressImageFile } from '../utils/imageCompressor';
-import { ImageLightboxModal, MediaImage, UserAvatar } from './MediaImage';
+import { compressImageFile, sanitizeMediaUrl } from '../utils/imageCompressor';
+import {
+  AmbientImageBackdrop,
+  ImageLightboxModal,
+  MediaImage,
+  UserAvatar,
+} from './MediaImage';
 import { PostCard } from './PostCard';
 
 interface UserProfileViewProps {
   targetUid: string;
   allPosts: Post[];
+  usersMap?: Record<string, UserPublic>;
   followingIds: string[];
   savedPostIds: string[];
   blockedUserIds: string[];
   isAdmin?: boolean;
+  onNeedUsers?: (uids: string[]) => void;
   onToggleFollow: (uid: string) => void;
   onToggleSave: (postId: string) => void;
   onEditProfile: () => void;
@@ -50,10 +59,12 @@ interface UserProfileViewProps {
 export const UserProfileView: React.FC<UserProfileViewProps> = ({
   targetUid,
   allPosts,
+  usersMap,
   followingIds,
   savedPostIds,
   blockedUserIds,
   isAdmin = false,
+  onNeedUsers,
   onToggleFollow,
   onToggleSave,
   onEditProfile,
@@ -69,65 +80,91 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
   const { profile } = useAuth();
   const { t } = useLanguage();
   const [user, setUser] = useState<UserPublic | null>(null);
+  const [profileLoading, setProfileLoading] = useState(true);
+  const [profileError, setProfileError] = useState('');
   const [userPosts, setUserPosts] = useState<Post[]>([]);
+  const [postsLoading, setPostsLoading] = useState(true);
+  const [postsError, setPostsError] = useState('');
+  const [retryKey, setRetryKey] = useState(0);
   const [tab, setTab] = useState<'posts' | 'media' | 'saved'>('posts');
   const [copied, setCopied] = useState(false);
   const [lightboxImage, setLightboxImage] = useState<{ src: string; alt: string } | null>(null);
+  const tRef = useRef(t);
+  tRef.current = t;
 
   const isOwn = profile?.uid === targetUid;
+  const isFollowingTarget = followingIds.includes(targetUid);
 
   useEffect(() => {
-    let active = true;
+    setTab('posts');
+  }, [targetUid]);
+
+  useEffect(() => {
     if (isOwn && profile) {
       setUser(profile);
-    } else {
-      getUserPublic(targetUid)
-        .then((u) => {
-          if (active) setUser(u);
-        })
-        .catch(() => {});
+      setProfileLoading(false);
+      setProfileError('');
     }
-    fetchUserPosts(targetUid)
-      .then((list) => {
-        if (active) setUserPosts(list);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [targetUid, isOwn, profile]);
+  }, [isOwn, profile]);
 
-  if (!user) {
-    return (
-      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
-        <p className="text-sm text-slate-500">{t('loading')}</p>
-      </div>
+  useEffect(() => {
+    if (isOwn && profile) {
+      return;
+    }
+    setProfileLoading(true);
+    setProfileError('');
+    setUser(null);
+    const unsub = subscribeUserPublic(
+      targetUid,
+      (u) => {
+        setUser(u);
+        setProfileLoading(false);
+        setProfileError('');
+      },
+      (err) => {
+        setProfileLoading(false);
+        setProfileError(err instanceof Error ? err.message : tRef.current('profileLoadError'));
+      }
     );
-  }
+    return () => unsub();
+  }, [targetUid, isOwn, profile?.uid, retryKey]);
 
-  const isFollowing = followingIds.includes(user.uid);
-  const isBlocked = blockedUserIds.includes(user.uid);
+  const canSubscribeTargetPosts = Boolean(
+    !profileLoading &&
+      user &&
+      (isOwn || isAdmin || !user.isPrivateAccount || isFollowingTarget)
+  );
 
-  const handleProfileFollowClick = () => {
-    if (!isOwn) {
-      setUser((prev) =>
-        prev
-          ? {
-              ...prev,
-              followersCount: Math.max(0, (prev.followersCount || 0) + (isFollowing ? -1 : 1)),
-            }
-          : prev
-      );
+  useEffect(() => {
+    if (profileLoading) {
+      setPostsLoading(true);
+      setPostsError('');
+      return;
     }
-    onToggleFollow(user.uid);
-  };
-
-  const shownPosts =
-    tab === 'saved'
-      ? allPosts.filter((p) => savedPostIds.includes(p.id))
-      : tab === 'media'
-      ? userPosts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0)
-      : userPosts;
+    if (!canSubscribeTargetPosts) {
+      setUserPosts([]);
+      setPostsLoading(false);
+      setPostsError('');
+      return;
+    }
+    setPostsLoading(true);
+    setPostsError('');
+    setUserPosts([]);
+    const unsub = subscribeUserPosts(
+      targetUid,
+      { includeAll: isOwn || isAdmin },
+      (list) => {
+        setUserPosts(list);
+        setPostsLoading(false);
+        setPostsError('');
+      },
+      (err) => {
+        setPostsLoading(false);
+        setPostsError(err instanceof Error ? err.message : tRef.current('errorGeneric'));
+      }
+    );
+    return () => unsub();
+  }, [targetUid, isOwn, isAdmin, profileLoading, canSubscribeTargetPosts, retryKey]);
 
   const creatorStats = useMemo(() => {
     const likes = userPosts.reduce((sum, p) => sum + (p.likesCount || 0), 0);
@@ -149,12 +186,75 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
     return { likes, comments, shares, totalInteractions, avgPerPost, topPost };
   }, [userPosts]);
 
+  const savedPostsMerged = useMemo(() => {
+    const byId = new Map<string, Post>();
+    allPosts.forEach((p) => byId.set(p.id, p));
+    userPosts.forEach((p) => byId.set(p.id, p));
+    return Array.from(byId.values()).filter((p) => savedPostIds.includes(p.id));
+  }, [allPosts, userPosts, savedPostIds]);
+
+  if (profileLoading) {
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+        <p className="text-sm text-slate-500">{t('loading')}</p>
+      </div>
+    );
+  }
+
+  if (profileError) {
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center space-y-3">
+        <p className="text-sm text-rose-600">{profileError}</p>
+        <button
+          type="button"
+          onClick={() => setRetryKey((k) => k + 1)}
+          className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold"
+        >
+          {t('retry')}
+        </button>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+        <p className="text-sm text-slate-500">{t('profileNotFound')}</p>
+      </div>
+    );
+  }
+
+  const isFollowing = followingIds.includes(user.uid);
+  const isBlocked = blockedUserIds.includes(user.uid);
+  const canViewFullProfile = isOwn || isAdmin || !user.isPrivateAccount || isFollowing;
+
+  const handleProfileFollowClick = () => {
+    if (!isOwn) {
+      setUser((prev) =>
+        prev
+          ? {
+              ...prev,
+              followersCount: Math.max(0, (prev.followersCount || 0) + (isFollowing ? -1 : 1)),
+            }
+          : prev
+      );
+    }
+    onToggleFollow(user.uid);
+  };
+
+  const shownPosts =
+    tab === 'saved'
+      ? savedPostsMerged
+      : tab === 'media'
+      ? userPosts.filter((p) => p.mediaUrls && p.mediaUrls.length > 0)
+      : userPosts;
+
   return (
     <div className="space-y-5">
       <div className="rounded-3xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] overflow-hidden">
         {/* Cover Photo (Ambient blur backdrop + full aspect object-contain foreground) */}
         <div className="relative w-full h-44 sm:h-60 bg-gradient-to-r from-violet-600 via-blue-600 to-cyan-500 overflow-hidden">
-          {user.coverURL && (
+          {sanitizeMediaUrl(user.coverURL) && (
             <button
               type="button"
               onClick={() =>
@@ -166,11 +266,8 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               aria-label={t('viewFullImage')}
               className="relative w-full h-full flex items-center justify-center cursor-zoom-in"
             >
-              <img
+              <AmbientImageBackdrop
                 src={user.coverURL}
-                alt=""
-                aria-hidden="true"
-                referrerPolicy="no-referrer"
                 className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-60"
               />
               <MediaImage
@@ -187,16 +284,16 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                if (user.photoURL) {
+                if (sanitizeMediaUrl(user.photoURL)) {
                   setLightboxImage({
-                    src: user.photoURL,
+                    src: user.photoURL!,
                     alt: user.displayName,
                   });
                 }
               }}
-              aria-label={user.photoURL ? t('viewFullImage') : user.displayName}
-              className={`rounded-full p-1 bg-white dark:bg-[#0D1426] ${
-                user.photoURL ? 'cursor-zoom-in' : 'cursor-default'
+              aria-label={sanitizeMediaUrl(user.photoURL) ? t('viewFullImage') : user.displayName}
+              className={`rounded-full p-1 bg-white dark:bg-[#0D1426] shrink-0 block leading-none ${
+                sanitizeMediaUrl(user.photoURL) ? 'cursor-zoom-in' : 'cursor-default'
               }`}
             >
               <UserAvatar src={user.photoURL} name={user.displayName} sizeClass="w-24 h-24" />
@@ -279,6 +376,14 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
               {user.isVerified && (
                 <span className="inline-flex items-center justify-center w-5 h-5 rounded-full bg-blue-600 text-white">
                   <Check className="w-3 h-3" />
+                </span>
+              )}
+              {user.isPrivateAccount && (
+                <span
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-100 dark:bg-slate-800 text-[11px] font-medium text-slate-600 dark:text-slate-300"
+                  title={t('privateAccountToggle')}
+                >
+                  <Lock className="w-3 h-3" />
                 </span>
               )}
             </div>
@@ -372,53 +477,84 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">
-        {(
-          [
-            ['posts', t('posts')],
-            ['media', t('media')],
-            ...(isOwn ? [['saved', t('saved')]] : []),
-          ] as const
-        ).map(([k, label]) => (
-          <button
-            key={k}
-            type="button"
-            onClick={() => setTab(k as 'posts' | 'media' | 'saved')}
-            className={`py-2 rounded-lg text-xs font-semibold ${
-              tab === k
-                ? 'bg-white dark:bg-slate-800 text-violet-600 dark:text-cyan-400'
-                : 'text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-
-      <div className="space-y-4">
-        {shownPosts.length === 0 ? (
-          <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
-            <p className="text-sm text-slate-500">{t('noPostsYet')}</p>
+      {!canViewFullProfile ? (
+        <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center space-y-2">
+          <div className="w-11 h-11 mx-auto rounded-full bg-slate-100 dark:bg-slate-800 flex items-center justify-center text-slate-500">
+            <Lock className="w-5 h-5" />
           </div>
-        ) : (
-          shownPosts.map((p) => (
-            <PostCard
-              key={p.id}
-              post={p}
-              isFollowingAuthor={followingIds.includes(p.authorId)}
-              isSaved={savedPostIds.includes(p.id)}
-              isAdmin={isAdmin}
-              onToggleFollowAuthor={onToggleFollow}
-              onToggleSave={onToggleSave}
-              onOpenProfile={onOpenProfile}
-              onSelectHashtag={onSelectHashtag}
-              onEditPost={onEditPost}
-              onReportPost={onReportPost}
-            />
-          ))
-        )}
-      </div>
+          <h2 className="font-display text-base font-bold text-slate-900 dark:text-white">
+            {t('privateAccountTitle')}
+          </h2>
+          <p className="text-xs text-slate-500 max-w-sm mx-auto">{t('privateAccountDesc')}</p>
+        </div>
+      ) : (
+        <>
+          {/* Tabs */}
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-xl bg-slate-100 dark:bg-slate-900">
+            {(
+              [
+                ['posts', t('posts')],
+                ['media', t('media')],
+                ...(isOwn ? [['saved', t('saved')]] : []),
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setTab(k as 'posts' | 'media' | 'saved')}
+                className={`py-2 rounded-lg text-xs font-semibold ${
+                  tab === k
+                    ? 'bg-white dark:bg-slate-800 text-violet-600 dark:text-cyan-400'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="space-y-4">
+            {postsLoading ? (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+                <p className="text-sm text-slate-500">{t('loading')}</p>
+              </div>
+            ) : postsError ? (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center space-y-3">
+                <p className="text-xs text-rose-600">{postsError}</p>
+                <button
+                  type="button"
+                  onClick={() => setRetryKey((k) => k + 1)}
+                  className="px-4 py-2 rounded-xl bg-violet-600 text-white text-xs font-semibold"
+                >
+                  {t('retry')}
+                </button>
+              </div>
+            ) : shownPosts.length === 0 ? (
+              <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1426] p-10 text-center">
+                <p className="text-sm text-slate-500">{t('noPostsYet')}</p>
+              </div>
+            ) : (
+              shownPosts.map((p) => (
+                <PostCard
+                  key={p.id}
+                  post={p}
+                  usersMap={usersMap}
+                  isFollowingAuthor={followingIds.includes(p.authorId)}
+                  isSaved={savedPostIds.includes(p.id)}
+                  isAdmin={isAdmin}
+                  onNeedUsers={onNeedUsers}
+                  onToggleFollowAuthor={onToggleFollow}
+                  onToggleSave={onToggleSave}
+                  onOpenProfile={onOpenProfile}
+                  onSelectHashtag={onSelectHashtag}
+                  onEditPost={onEditPost}
+                  onReportPost={onReportPost}
+                />
+              ))
+            )}
+          </div>
+        </>
+      )}
 
       <ImageLightboxModal
         src={lightboxImage?.src || null}
@@ -430,7 +566,7 @@ export const UserProfileView: React.FC<UserProfileViewProps> = ({
 };
 
 export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) => {
-  const { profile } = useAuth();
+  const { profile, syncAuthDisplayName } = useAuth();
   const { t, isRTL } = useLanguage();
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [username, setUsername] = useState(profile?.username || '');
@@ -441,12 +577,38 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
   const [coverURL, setCoverURL] = useState(profile?.coverURL || '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const dirtyRef = useRef(false);
+
+  useEffect(() => {
+    dirtyRef.current = false;
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    if (!profile || dirtyRef.current) return;
+    setDisplayName(profile.displayName || '');
+    setUsername(profile.username || '');
+    setBio(profile.bio || '');
+    setCountry(profile.country || '');
+    setInterests((profile.interests || []).join(', '));
+    setPhotoURL(profile.photoURL || '');
+    setCoverURL(profile.coverURL || '');
+  }, [profile]);
 
   const BackIcon = isRTL ? ArrowRight : ArrowLeft;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    const cleanName = displayName.trim().slice(0, 60);
+    const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 30);
+    if (!cleanName) {
+      setError(t('displayName'));
+      return;
+    }
+    if (cleanUsername.length < 3) {
+      setError(t('usernameTooShort'));
+      return;
+    }
     setBusy(true);
     setError('');
     try {
@@ -456,14 +618,15 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
         .filter(Boolean)
         .slice(0, 15);
       await updateUserPublicProfile(profile.uid, {
-        displayName: displayName.trim().slice(0, 60),
-        username: username.trim().toLowerCase().replace(/[^a-z0-9_.]/g, '').slice(0, 30),
+        displayName: cleanName,
+        username: cleanUsername,
         bio: bio.trim().slice(0, 300),
         country: country.trim().slice(0, 64),
         interests: parsedInterests,
-        photoURL: photoURL || undefined,
-        coverURL: coverURL || undefined,
+        photoURL,
+        coverURL,
       });
+      await syncAuthDisplayName(cleanName);
       onBack();
     } catch (err) {
       setError(err instanceof Error ? err.message : t('errorGeneric'));
@@ -491,12 +654,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
           {t('editProfile')}
         </h1>
 
-        {coverURL && (
+        {sanitizeMediaUrl(coverURL) && (
           <div className="relative h-36 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
-            <img
+            <AmbientImageBackdrop
               src={coverURL}
-              alt=""
-              aria-hidden="true"
               className="absolute inset-0 w-full h-full object-cover scale-110 blur-xl opacity-50"
             />
             <MediaImage
@@ -507,7 +668,7 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
           </div>
         )}
 
-        <div className="flex flex-wrap items-center gap-4">
+        <div className="flex flex-wrap items-center gap-3">
           <UserAvatar src={photoURL} name={displayName || 'V'} sizeClass="w-16 h-16" />
           <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
             <Camera className="w-4 h-4" />
@@ -517,11 +678,32 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
               accept="image/*"
               onChange={async (e) => {
                 const f = e.target.files?.[0];
-                if (f) setPhotoURL(await compressImageFile(f, 512, 90000));
+                e.target.value = '';
+                if (!f) return;
+                setError('');
+                try {
+                  dirtyRef.current = true;
+                  setPhotoURL(await compressImageFile(f, 512, 90000));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : t('errorGeneric'));
+                }
               }}
               className="hidden"
             />
           </label>
+          {photoURL && (
+            <button
+              type="button"
+              onClick={() => {
+                dirtyRef.current = true;
+                setPhotoURL('');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t('removePhoto')}</span>
+            </button>
+          )}
           <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800">
             <Camera className="w-4 h-4" />
             <span>{t('changeCover')}</span>
@@ -530,11 +712,32 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
               accept="image/*"
               onChange={async (e) => {
                 const f = e.target.files?.[0];
-                if (f) setCoverURL(await compressImageFile(f, 1200, 120000));
+                e.target.value = '';
+                if (!f) return;
+                setError('');
+                try {
+                  dirtyRef.current = true;
+                  setCoverURL(await compressImageFile(f, 1200, 120000));
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : t('errorGeneric'));
+                }
               }}
               className="hidden"
             />
           </label>
+          {coverURL && (
+            <button
+              type="button"
+              onClick={() => {
+                dirtyRef.current = true;
+                setCoverURL('');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>{t('removePhoto')}</span>
+            </button>
+          )}
         </div>
 
         <div className="grid sm:grid-cols-2 gap-3.5">
@@ -546,7 +749,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
               type="text"
               required
               value={displayName}
-              onChange={(e) => setDisplayName(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setDisplayName(e.target.value);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
             />
           </div>
@@ -559,7 +765,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
               required
               minLength={3}
               value={username}
-              onChange={(e) => setUsername(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setUsername(e.target.value);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
             />
           </div>
@@ -573,7 +782,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
             rows={3}
             maxLength={300}
             value={bio}
-            onChange={(e) => setBio(e.target.value)}
+            onChange={(e) => {
+              dirtyRef.current = true;
+              setBio(e.target.value);
+            }}
             className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
           />
         </div>
@@ -586,7 +798,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
             <input
               type="text"
               value={country}
-              onChange={(e) => setCountry(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setCountry(e.target.value);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
             />
           </div>
@@ -597,7 +812,10 @@ export const EditProfileView: React.FC<{ onBack: () => void }> = ({ onBack }) =>
             <input
               type="text"
               value={interests}
-              onChange={(e) => setInterests(e.target.value)}
+              onChange={(e) => {
+                dirtyRef.current = true;
+                setInterests(e.target.value);
+              }}
               className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-sm text-slate-900 dark:text-white"
             />
           </div>
@@ -622,6 +840,7 @@ export const FollowersFollowingView: React.FC<{
   initialTab: 'followers' | 'following';
   users: UserPublic[];
   myFollowingIds: string[];
+  isAdmin?: boolean;
   onToggleFollow: (uid: string) => void;
   onOpenProfile: (uid: string) => void;
   onBack: () => void;
@@ -630,6 +849,7 @@ export const FollowersFollowingView: React.FC<{
   initialTab,
   users,
   myFollowingIds,
+  isAdmin = false,
   onToggleFollow,
   onOpenProfile,
   onBack,
@@ -724,6 +944,13 @@ export const FollowersFollowingView: React.FC<{
     users.find((u) => u.uid === targetUid) ||
     (profile && profile.uid === targetUid ? profile : null);
 
+  const isPrivateRestricted = Boolean(
+    targetUser?.isPrivateAccount &&
+      profile?.uid !== targetUid &&
+      !isAdmin &&
+      !myFollowingIds.includes(targetUid)
+  );
+
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
@@ -780,6 +1007,14 @@ export const FollowersFollowingView: React.FC<{
             >
               {t('retry')}
             </button>
+          </div>
+        ) : isPrivateRestricted ? (
+          <div className="p-8 text-center space-y-2">
+            <Lock className="w-5 h-5 mx-auto text-slate-400" />
+            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+              {t('privateAccountTitle')}
+            </p>
+            <p className="text-xs text-slate-500">{t('privateAccountDesc')}</p>
           </div>
         ) : list.length === 0 ? (
           <p className="p-8 text-center text-xs text-slate-500">

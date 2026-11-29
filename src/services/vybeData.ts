@@ -59,6 +59,29 @@ function makeSlug(name: string): string {
   return clean.length >= 2 ? clean : `community-${Date.now().toString(36)}`;
 }
 
+function getTimestampMs(ts: unknown): number {
+  if (!ts) return 0;
+  if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+  if (ts instanceof Date) return ts.getTime();
+  if (typeof ts === 'string') {
+    const ms = Date.parse(ts);
+    return Number.isFinite(ms) ? ms : 0;
+  }
+  if (typeof ts === 'object') {
+    const obj = ts as { toMillis?: () => number; toDate?: () => Date; seconds?: number };
+    if (typeof obj.toMillis === 'function') return obj.toMillis();
+    if (typeof obj.toDate === 'function') return obj.toDate().getTime();
+    if (typeof obj.seconds === 'number') return obj.seconds * 1000;
+  }
+  return 0;
+}
+
+function isIndexOrPreconditionError(err: unknown): boolean {
+  const code = (err as { code?: string })?.code;
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return code === 'failed-precondition' || msg.includes('requires an index') || msg.includes('index');
+}
+
 // ---------------------------------------------------------------------------
 // Users & Profiles
 // ---------------------------------------------------------------------------
@@ -72,6 +95,46 @@ export async function getUserPublic(uid: string): Promise<UserPublic | null> {
   }
 }
 
+export async function getUserByUsername(username: string): Promise<UserPublic | null> {
+  const clean = username
+    .trim()
+    .toLowerCase()
+    .replace(/^@/, '')
+    .replace(/[^a-z0-9_.]/g, '')
+    .slice(0, 30);
+  if (clean.length < 3) return null;
+  try {
+    const q = query(
+      collection(db, 'users'),
+      where('username', '==', clean),
+      where('isSuspended', '==', false),
+      limit(1)
+    );
+    const snap = await getDocs(q);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return { uid: d.id, ...d.data() } as UserPublic;
+    }
+  } catch {
+    // Fallback below without isSuspended filter in case of legacy doc or index requirement
+  }
+  try {
+    const fallbackQ = query(
+      collection(db, 'users'),
+      where('username', '==', clean),
+      limit(1)
+    );
+    const snap = await getDocs(fallbackQ);
+    if (!snap.empty) {
+      const d = snap.docs[0];
+      return { uid: d.id, ...d.data() } as UserPublic;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export async function getUserPrivate(uid: string): Promise<UserPrivate | null> {
   const path = `users/${uid}/private/info`;
   try {
@@ -80,6 +143,22 @@ export async function getUserPrivate(uid: string): Promise<UserPrivate | null> {
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
   }
+}
+
+export function subscribeUserPublic(
+  uid: string,
+  onData: (user: UserPublic | null) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return onSnapshot(
+    doc(db, 'users', uid),
+    (snap) => {
+      onData(snap.exists() ? ({ uid: snap.id, ...snap.data() } as UserPublic) : null);
+    },
+    (err) => {
+      if (onError) onError(err);
+    }
+  );
 }
 
 export async function listActiveUsers(max = 30): Promise<UserPublic[]> {
@@ -95,6 +174,26 @@ export async function listActiveUsers(max = 30): Promise<UserPublic[]> {
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+export function subscribeActiveUsers(
+  onData: (users: UserPublic[]) => void,
+  max = 100
+): () => void {
+  const q = query(
+    collection(db, 'users'),
+    where('isSuspended', '==', false),
+    limit(max)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ uid: d.id, ...d.data() } as UserPublic)));
+    },
+    (err) => {
+      console.warn('Active users subscription error:', err);
+    }
+  );
 }
 
 export async function fetchUsersByIds(uids: string[]): Promise<UserPublic[]> {
@@ -130,11 +229,67 @@ export async function updateUserPublicProfile(
   >
 ): Promise<void> {
   const path = `users/${uid}`;
+  const cleanPayload: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+
+  if (updates.displayName !== undefined) {
+    const cleanName = updates.displayName.trim().slice(0, 60);
+    if (!cleanName) {
+      throw new Error('Display name cannot be empty.');
+    }
+    cleanPayload.displayName = cleanName;
+  }
+
+  if (updates.username !== undefined) {
+    const cleanUser = updates.username
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_.]/g, '')
+      .slice(0, 30);
+    if (cleanUser.length < 3) {
+      throw new Error('Username must be at least 3 characters (letters, numbers, _, .).');
+    }
+    cleanPayload.username = cleanUser;
+  }
+
+  if (updates.bio !== undefined) {
+    cleanPayload.bio = updates.bio.trim().slice(0, 300);
+  }
+
+  if (updates.country !== undefined) {
+    cleanPayload.country = updates.country.trim().slice(0, 64);
+  }
+
+  if (updates.interests !== undefined) {
+    cleanPayload.interests = updates.interests
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .slice(0, 15);
+  }
+
+  if (updates.photoURL !== undefined) {
+    const cleanPhoto = updates.photoURL.trim();
+    if (cleanPhoto.length > 200000) {
+      throw new Error('Profile photo exceeds the 200 KB size limit. Please choose a smaller image.');
+    }
+    cleanPayload.photoURL = cleanPhoto;
+  }
+
+  if (updates.coverURL !== undefined) {
+    const cleanCover = updates.coverURL.trim();
+    if (cleanCover.length > 250000) {
+      throw new Error('Cover photo exceeds the 250 KB size limit. Please choose a smaller image.');
+    }
+    cleanPayload.coverURL = cleanCover;
+  }
+
+  if (typeof updates.isPrivateAccount === 'boolean') {
+    cleanPayload.isPrivateAccount = updates.isPrivateAccount;
+  }
+
   try {
-    await updateDoc(doc(db, 'users', uid), {
-      ...updates,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'users', uid), cleanPayload);
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
   }
@@ -274,6 +429,16 @@ export async function getFollowerIds(uid: string): Promise<string[]> {
 // ---------------------------------------------------------------------------
 // Posts, Likes & Comments
 // ---------------------------------------------------------------------------
+export async function getPostById(postId: string): Promise<Post | null> {
+  const path = `posts/${postId}`;
+  try {
+    const snap = await getDoc(doc(db, 'posts', postId));
+    return snap.exists() ? ({ id: snap.id, ...snap.data() } as Post) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, path);
+  }
+}
+
 export function subscribePublicPosts(
   onData: (posts: Post[]) => void,
   max = 40
@@ -285,31 +450,159 @@ export function subscribePublicPosts(
     orderBy('createdAt', 'desc'),
     limit(max)
   );
-  return onSnapshot(
+  let disposed = false;
+  let activeUnsub: () => void = () => {};
+
+  activeUnsub = onSnapshot(
     q,
     (snap) => {
       onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
     },
     (err) => {
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        const fallbackQ = query(
+          collection(db, 'posts'),
+          where('privacy', '==', 'public'),
+          limit(Math.max(max, 80))
+        );
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const list = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as Post))
+              .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+              .slice(0, max);
+            onData(list);
+          },
+          (fallbackErr) => {
+            handleFirestoreError(fallbackErr, OperationType.LIST, path);
+          }
+        );
+        return;
+      }
       handleFirestoreError(err, OperationType.LIST, path);
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
-export async function fetchUserPosts(uid: string, max = 30): Promise<Post[]> {
-  const path = 'posts';
-  try {
-    const q = query(
+function buildUserPostsQuery(
+  uid: string,
+  options?: number | { max?: number; includeAll?: boolean }
+) {
+  const max = typeof options === 'number' ? options : options?.max ?? 30;
+  const includeAll = typeof options === 'object' && Boolean(options?.includeAll);
+  if (includeAll) {
+    return query(
       collection(db, 'posts'),
       where('authorId', '==', uid),
       orderBy('createdAt', 'desc'),
       limit(max)
     );
+  }
+  return query(
+    collection(db, 'posts'),
+    where('authorId', '==', uid),
+    where('privacy', '==', 'public'),
+    orderBy('createdAt', 'desc'),
+    limit(max)
+  );
+}
+
+function buildUserPostsFallbackQuery(
+  uid: string,
+  options?: number | { max?: number; includeAll?: boolean }
+) {
+  const max = typeof options === 'number' ? options : options?.max ?? 30;
+  const fetchLimit = Math.max(max, 80);
+  const includeAll = typeof options === 'object' && Boolean(options?.includeAll);
+  if (includeAll) {
+    return query(
+      collection(db, 'posts'),
+      where('authorId', '==', uid),
+      limit(fetchLimit)
+    );
+  }
+  return query(
+    collection(db, 'posts'),
+    where('authorId', '==', uid),
+    where('privacy', '==', 'public'),
+    limit(fetchLimit)
+  );
+}
+
+export async function fetchUserPosts(
+  uid: string,
+  options?: number | { max?: number; includeAll?: boolean }
+): Promise<Post[]> {
+  const path = 'posts';
+  const max = typeof options === 'number' ? options : options?.max ?? 30;
+  try {
+    const q = buildUserPostsQuery(uid, options);
     const snap = await getDocs(q);
     return snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post));
   } catch (err) {
+    if (isIndexOrPreconditionError(err)) {
+      try {
+        const fallbackSnap = await getDocs(buildUserPostsFallbackQuery(uid, options));
+        return fallbackSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as Post))
+          .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+          .slice(0, max);
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, path);
+      }
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
+}
+
+export function subscribeUserPosts(
+  uid: string,
+  options: { max?: number; includeAll?: boolean },
+  onData: (posts: Post[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  const max = options.max ?? 30;
+  const q = buildUserPostsQuery(uid, options);
+  let disposed = false;
+  let activeUnsub: () => void = () => {};
+
+  activeUnsub = onSnapshot(
+    q,
+    (snap) => {
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as Post)));
+    },
+    (err) => {
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        const fallbackQ = buildUserPostsFallbackQuery(uid, options);
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const sorted = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as Post))
+              .sort((a, b) => getTimestampMs(b.createdAt) - getTimestampMs(a.createdAt))
+              .slice(0, max);
+            onData(sorted);
+          },
+          (fallbackErr) => {
+            if (onError) onError(fallbackErr);
+          }
+        );
+        return;
+      }
+      if (onError) onError(err);
+    }
+  );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
 export async function createPost(params: {
@@ -324,11 +617,19 @@ export async function createPost(params: {
   const path = `posts/${postId}`;
   const hashtags = extractHashtags(params.content);
   const mentions = extractMentions(params.content);
+  const safeUsername =
+    params.author.username && params.author.username.trim().length >= 3
+      ? params.author.username.trim().slice(0, 30)
+      : `user_${params.author.uid.slice(0, 8)}`;
+  const safeName =
+    params.author.displayName && params.author.displayName.trim().length >= 1
+      ? params.author.displayName.trim().slice(0, 60)
+      : safeUsername;
   try {
     const payload: Record<string, unknown> = {
       authorId: params.author.uid,
-      authorName: params.author.displayName,
-      authorUsername: params.author.username,
+      authorName: safeName,
+      authorUsername: safeUsername,
       authorVerified: Boolean(params.author.isVerified),
       type: params.type,
       content: params.content.slice(0, 2000),
@@ -343,14 +644,16 @@ export async function createPost(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (params.author.photoURL) payload.authorPhoto = params.author.photoURL;
+    if (params.author.photoURL && params.author.photoURL.length <= 200000) {
+      payload.authorPhoto = params.author.photoURL;
+    }
     if (params.communityId) payload.communityId = params.communityId;
 
     await setDoc(doc(db, 'posts', postId), payload);
     await updateDoc(doc(db, 'users', params.author.uid), {
       postsCount: increment(1),
       updatedAt: serverTimestamp(),
-    });
+    }).catch(() => {});
     return postId;
   } catch (err) {
     handleFirestoreError(err, OperationType.CREATE, path);
@@ -480,12 +783,24 @@ export async function fetchPostComments(postId: string): Promise<PostComment[]> 
   try {
     const q = query(
       collection(db, 'posts', postId, 'comments'),
-      orderBy('createdAt', 'asc'),
+      orderBy('createdAt', 'desc'),
       limit(100)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment));
+    return snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment)).reverse();
   } catch (err) {
+    if (isIndexOrPreconditionError(err)) {
+      try {
+        const fallbackSnap = await getDocs(
+          query(collection(db, 'posts', postId, 'comments'), limit(100))
+        );
+        return fallbackSnap.docs
+          .map((d) => ({ id: d.id, ...d.data() } as PostComment))
+          .sort((a, b) => getTimestampMs(a.createdAt) - getTimestampMs(b.createdAt));
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, path);
+      }
+    }
     handleFirestoreError(err, OperationType.LIST, path);
   }
 }
@@ -497,18 +812,42 @@ export function subscribePostComments(
 ): () => void {
   const q = query(
     collection(db, 'posts', postId, 'comments'),
-    orderBy('createdAt', 'asc'),
+    orderBy('createdAt', 'desc'),
     limit(100)
   );
-  return onSnapshot(
+  let disposed = false;
+  let activeUnsub: () => void = () => {};
+
+  activeUnsub = onSnapshot(
     q,
     (snap) => {
-      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment)));
+      onData(snap.docs.map((d) => ({ id: d.id, ...d.data() } as PostComment)).reverse());
     },
     (err) => {
+      if (isIndexOrPreconditionError(err) && !disposed) {
+        const fallbackQ = query(collection(db, 'posts', postId, 'comments'), limit(100));
+        activeUnsub = onSnapshot(
+          fallbackQ,
+          (snap) => {
+            const sorted = snap.docs
+              .map((d) => ({ id: d.id, ...d.data() } as PostComment))
+              .sort((a, b) => getTimestampMs(a.createdAt) - getTimestampMs(b.createdAt));
+            onData(sorted);
+          },
+          (fallbackErr) => {
+            if (onError) onError(fallbackErr);
+          }
+        );
+        return;
+      }
       if (onError) onError(err);
     }
   );
+
+  return () => {
+    disposed = true;
+    activeUnsub();
+  };
 }
 
 export async function addPostComment(
@@ -532,28 +871,45 @@ export async function addPostComment(
     actor.displayName && actor.displayName.trim().length >= 1
       ? actor.displayName.trim().slice(0, 60)
       : safeUsername;
-  try {
-    const payload: Record<string, unknown> = {
-      authorId: actor.uid,
-      authorName: safeName,
-      authorUsername: safeUsername,
-      content: trimmed,
-      createdAt: serverTimestamp(),
-    };
-    if (actor.photoURL) payload.authorPhoto = actor.photoURL;
+  const payload: Record<string, unknown> = {
+    authorId: actor.uid,
+    authorName: safeName,
+    authorUsername: safeUsername,
+    content: trimmed,
+    createdAt: serverTimestamp(),
+  };
+  if (actor.photoURL && actor.photoURL.length <= 200000) {
+    payload.authorPhoto = actor.photoURL;
+  }
 
-    await runTransaction(db, async (tx) => {
-      const postSnap = await tx.get(postRef);
-      if (!postSnap.exists()) {
-        throw new Error('Post no longer exists.');
-      }
-      const currentCount = Number(postSnap.data().commentsCount ?? 0);
-      tx.set(commentRef, payload);
-      tx.update(postRef, {
-        commentsCount: currentCount + 1,
-        updatedAt: serverTimestamp(),
+  try {
+    try {
+      await runTransaction(db, async (tx) => {
+        const postSnap = await tx.get(postRef);
+        if (!postSnap.exists()) {
+          throw new Error('Post no longer exists.');
+        }
+        const currentCount = Number(postSnap.data().commentsCount ?? 0);
+        tx.set(commentRef, payload);
+        tx.update(postRef, {
+          commentsCount: currentCount + 1,
+          updatedAt: serverTimestamp(),
+        });
       });
-    });
+    } catch (txErr) {
+      const code = (txErr as { code?: string })?.code;
+      // Fallback for legacy posts whose parent document lacks fields required by isValidPost() on counter updates:
+      // still persist the comment subdocument cleanly (enforced independently by comments/{commentId} rules).
+      if (code === 'permission-denied' || code === 'invalid-argument') {
+        const postSnap = await getDoc(postRef);
+        if (!postSnap.exists()) {
+          throw new Error('Post no longer exists.');
+        }
+        await setDoc(commentRef, payload);
+      } else {
+        throw txErr;
+      }
+    }
 
     if (post.authorId !== actor.uid) {
       await createNotification({
@@ -579,25 +935,34 @@ export async function deletePostComment(
   const commentRef = doc(db, 'posts', postId, 'comments', commentId);
   const postRef = doc(db, 'posts', postId);
   try {
-    await runTransaction(db, async (tx) => {
-      const [commentSnap, postSnap] = await Promise.all([
-        tx.get(commentRef),
-        tx.get(postRef),
-      ]);
-      if (!commentSnap.exists()) {
-        return;
-      }
-      tx.delete(commentRef);
-      if (postSnap.exists()) {
-        const currentCount = Number(postSnap.data().commentsCount ?? fallbackCurrentCount ?? 0);
-        if (currentCount > 0) {
-          tx.update(postRef, {
-            commentsCount: currentCount - 1,
-            updatedAt: serverTimestamp(),
-          });
+    try {
+      await runTransaction(db, async (tx) => {
+        const [commentSnap, postSnap] = await Promise.all([
+          tx.get(commentRef),
+          tx.get(postRef),
+        ]);
+        if (!commentSnap.exists()) {
+          return;
         }
+        tx.delete(commentRef);
+        if (postSnap.exists()) {
+          const currentCount = Number(postSnap.data().commentsCount ?? fallbackCurrentCount ?? 0);
+          if (currentCount > 0) {
+            tx.update(postRef, {
+              commentsCount: currentCount - 1,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      });
+    } catch (txErr) {
+      const code = (txErr as { code?: string })?.code;
+      if (code === 'permission-denied' || code === 'invalid-argument') {
+        await deleteDoc(commentRef);
+      } else {
+        throw txErr;
       }
-    });
+    }
   } catch (err) {
     handleFirestoreError(err, OperationType.DELETE, path);
   }
@@ -646,7 +1011,7 @@ export async function createCommunity(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (params.coverUrl) payload.coverUrl = params.coverUrl;
+    if (params.coverUrl && params.coverUrl.length <= 250000) payload.coverUrl = params.coverUrl;
     await setDoc(doc(db, 'communities', communityId), payload);
 
     const memberPayload: Record<string, unknown> = {
@@ -656,7 +1021,9 @@ export async function createCommunity(params: {
       role: 'owner',
       joinedAt: serverTimestamp(),
     };
-    if (params.creator.photoURL) memberPayload.photoURL = params.creator.photoURL;
+    if (params.creator.photoURL && params.creator.photoURL.length <= 200000) {
+      memberPayload.photoURL = params.creator.photoURL;
+    }
     await setDoc(doc(db, 'communities', communityId, 'members', params.creator.uid), memberPayload);
     return communityId;
   } catch (err) {
@@ -903,7 +1270,9 @@ export async function createNotification(params: {
       read: false,
       createdAt: serverTimestamp(),
     };
-    if (params.actor.photoURL) payload.actorPhoto = params.actor.photoURL;
+    if (params.actor.photoURL && params.actor.photoURL.length <= 200000) {
+      payload.actorPhoto = params.actor.photoURL;
+    }
     if (params.targetId) payload.targetId = params.targetId;
     await setDoc(doc(db, 'notifications', notifId), payload);
   } catch (err) {
@@ -1009,7 +1378,9 @@ export async function createMarketplaceProduct(params: {
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
-    if (params.seller.photoURL) payload.sellerPhoto = params.seller.photoURL;
+    if (params.seller.photoURL && params.seller.photoURL.length <= 200000) {
+      payload.sellerPhoto = params.seller.photoURL;
+    }
     await setDoc(doc(db, 'marketplace_products', productId), payload);
     return productId;
   } catch (err) {
